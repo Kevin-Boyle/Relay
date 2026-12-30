@@ -33,7 +33,15 @@ const slots = new Slots(file.sessionsAtOnce);
 const all = agents.map((agent) => {
   const api = new Api(`http://127.0.0.1:${port}`, () => newKey(agent.id));
   const say = (text: string) => console.log(`${agent.id}: ${text}`);
-  return new Dispatcher(api, agent, runClaude, say, 5000, slots);
+  return new Dispatcher(
+    api,
+    agent,
+    runClaude,
+    say,
+    5000,
+    slots,
+    file.secondsToEndAfterClaim * 1000,
+  );
 });
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

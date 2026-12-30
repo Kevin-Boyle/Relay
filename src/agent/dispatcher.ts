@@ -1,5 +1,5 @@
 import { heldPlace, placesOf } from '../core/queue.ts';
-import type { Item } from '../core/types.ts';
+import type { EventKind, Item } from '../core/types.ts';
 import type { Api, Work } from './api.ts';
 import { PAUSED, PERSON, stepHistory } from './history.ts';
 import type { AgentSettings } from './settings.ts';
@@ -43,6 +43,15 @@ export class Slots {
   }
 }
 
+/** The entries with which an agent ends its own claim. */
+const ENDS: readonly EventKind[] = [
+  'handed_off',
+  'question_asked',
+  'approval_asked',
+  'sent_back',
+  'subtask_added',
+  'released',
+];
 const NO_MODEL_WAIT = 5 * 60_000;
 const DAY = 24 * 3_600_000;
 
@@ -57,6 +66,7 @@ export class Dispatcher {
   private readonly say: (text: string) => void;
   private readonly every: number;
   private readonly slots: Slots;
+  private readonly endTime: number;
   private starts: number[] = [];
   private notBefore = 0;
   private current: AbortController | null = null;
@@ -69,6 +79,8 @@ export class Dispatcher {
     say: (text: string) => void = console.log,
     every = 5000,
     slots = new Slots(1),
+    /** The time in milliseconds that a session has to end by itself after its claim ended. */
+    endTime = 60_000,
   ) {
     this.api = api;
     this.agent = agent;
@@ -76,6 +88,7 @@ export class Dispatcher {
     this.say = say;
     this.every = every;
     this.slots = slots;
+    this.endTime = endTime;
   }
 
   /** Works until `close`. An error of the service does not end the program. */
@@ -165,12 +178,23 @@ export class Dispatcher {
     const control = new AbortController();
     this.current = control;
     if (this.closing) this.close();
+    let late: ReturnType<typeof setTimeout> | undefined;
     const reports = setInterval(async () => {
       // One lost report does no harm. The service takes the item back after ten minutes without one.
       const answer = await this.api.report(id, claim).catch(() => null);
       if (answer === null) return;
-      if (!answer.ok) control.abort('The claim has ended');
-      else if (answer.stopped) control.abort(`${PAUSED} a person stopped the work`);
+      if (!answer.ok) {
+        // A handoff or a question ends the claim, and then the model writes its last words. A stop at
+        // that moment made the session look failed and lost its cost. So the session gets time to end.
+        clearInterval(reports);
+        const log = await this.api.log(id).catch(() => []);
+        const own = log.some(
+          (entry) =>
+            entry.claim === claim && entry.actor.id === this.agent.id && ENDS.includes(entry.kind),
+        );
+        // When a person took the step, the session must not continue to work on it.
+        late = setTimeout(() => control.abort('The claim has ended'), own ? this.endTime : 0);
+      } else if (answer.stopped) control.abort(`${PAUSED} a person stopped the work`);
     }, this.every);
     let wait = this.agent.waitAfterFailureSeconds * 1000;
     let reason = 'The session ended before the step was done';
@@ -191,6 +215,7 @@ export class Dispatcher {
       this.say(`${id}: ${reason}`);
     } finally {
       clearInterval(reports);
+      clearTimeout(late);
       this.current = null;
     }
     if (control.signal.aborted) reason = String(control.signal.reason);

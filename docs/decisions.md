@@ -59,6 +59,8 @@ Places where the code does more than the plan says, or something different, with
   work, so an agent without work cannot keep another one waiting.
 - **The product agent writes the scope from the title and the outcome.** A new item has nothing else. The
   agent asks when they do not say who gets the feature.
+- **A session has 60 seconds to end by itself after its claim ended.** The run with the real model showed
+  that a stop right after the handoff made four of five sessions look failed and lost their cost.
 - **Not built yet from step 5 of the plan:** the notice in Slack and the command line tool.
 
 ## Work at the same time and subtasks
