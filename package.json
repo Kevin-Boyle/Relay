@@ -16,7 +16,7 @@
     "login": "tsx scripts/login.ts",
     "build": "vite build",
     "dev": "vite",
-    "start": "npm run build \\&\\& npm run service",
+    "start": "npm run build && npm run service",
     "e2e": "npm run build && playwright test",
     "demo": "tsx scripts/demo.ts"
   },
