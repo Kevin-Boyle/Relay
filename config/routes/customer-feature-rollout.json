@@ -1,0 +1,50 @@
+{
+  "type": "customer-feature-rollout",
+  "name": "Customer feature rollout",
+  "version": 1,
+  "stages": [
+    { "id": "intake", "name": "Intake", "team": "product", "needs": [], "makes": ["scope"] },
+    {
+      "id": "solution",
+      "name": "Solution check",
+      "team": "architecture",
+      "needs": ["scope"],
+      "makes": ["solution-note"]
+    },
+    {
+      "id": "documentation",
+      "name": "Documentation",
+      "team": "docs",
+      "needs": ["scope", "solution-note"],
+      "makes": ["doc-page"]
+    },
+    {
+      "id": "launch",
+      "name": "Launch material",
+      "team": "marketing",
+      "needs": ["doc-page"],
+      "makes": ["launch-note"],
+      "gate": { "result": "launch-note", "approver": "mara" }
+    },
+    {
+      "id": "plan",
+      "name": "Customer plan",
+      "team": "success",
+      "needs": ["launch-note"],
+      "makes": ["customer-plan"]
+    },
+    {
+      "id": "outreach",
+      "name": "Account outreach",
+      "team": "accounts",
+      "needs": ["customer-plan"],
+      "makes": ["customer-message"],
+      "gate": { "result": "customer-message", "approver": "theo" }
+    }
+  ],
+  "doneChecks": [
+    { "id": "page", "text": "The documentation page is ready", "by": { "result": "doc-page" } },
+    { "id": "note", "text": "The launch note is approved", "by": { "approved": "launch-note" } },
+    { "id": "plan", "text": "Each account has a dated plan", "by": "person" }
+  ]
+}
