@@ -56,6 +56,7 @@ function applyToItem(item: Item, event: LogEvent): Item {
         // The lead of one team sets expedite for that team only.
         expedite: item.expedite && item.stages[data.stage!]!.team === stageTeam(item),
         order: null,
+        readyAt: null,
         queuedAt: at,
         waiting: null,
       };
@@ -127,7 +128,7 @@ function applyToItem(item: Item, event: LogEvent): Item {
     case 'expedited':
       return { ...item, expedite: data.on! };
     case 'completed':
-      return { ...item, ...noHolder, status: 'ready' };
+      return { ...item, ...noHolder, status: 'ready', readyAt: at };
     case 'accepted':
     case 'cancelled':
     case 'declined':

@@ -10,11 +10,13 @@ agents, a proof run, and a 3D view in its own repository.
 
 ## Start the service
 
-```
-npm run service
+```sh
+npm install
+npm run demo    # Optional. Fills an empty Relay with made-up work.
+npm start       # Builds the page and starts the service.
 ```
 
-It listens on this computer only. It prints a link that works one time, for ten minutes. For a new link,
+The service listens on this computer only. It prints a link that works one time, for ten minutes. For a new link,
 run `npm run login`. The data is in `data/`. Another folder, port or name for the log:
 `RELAY_DATA`, `RELAY_PORT`, `RELAY_OPERATOR`.
 
@@ -25,6 +27,7 @@ run `npm run login`. The data is in `data/`. Another folder, port or name for th
   `apply.ts` makes the state from the log. `queue.ts` has the order and the limits.
 - `src/store/` The database, the results and the keys. The database refuses a change of the log.
 - `src/server/` The web service.
+- `src/web/` The page. It uses the rules of `src/core/` to show the state.
 - `docs/decisions.md` Where the code differs from the plan, and why.
 
 ## Check the code
@@ -34,4 +37,10 @@ Node 22.12 or later is necessary.
 ```sh
 npm install
 npm run check
+npm run e2e     # Browser tests on the built page.
 ```
+
+The browser tests need Chromium: `npx playwright install chromium`. To use a browser that is already there,
+set `CHROMIUM` to its path.
+
+While you change the page, run `npm run service` and `npm run dev` in two windows.

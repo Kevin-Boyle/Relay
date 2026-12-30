@@ -39,7 +39,7 @@
       "team": "accounts",
       "needs": ["customer-plan"],
       "makes": ["customer-message"],
-      "gate": { "result": "customer-message", "approver": "theo" }
+      "gate": { "result": "customer-message", "approver": "theo", "outbox": true }
     }
   ],
   "doneChecks": [

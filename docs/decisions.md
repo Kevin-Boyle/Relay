@@ -28,3 +28,13 @@ Places where the code does more than the plan says, or something different, with
 - **A result is a file, and the log has its hash.** The service does not open a file that was changed by
   hand.
 - **At the start the service makes each state again from the log.** It does not start when they differ.
+
+## Screens
+
+- **No undo after an answer.** The drawing had one. The log keeps each answer, and the item can move at
+  once, so an undo would not be true. The page asks for a second step only where words go for good.
+- **An outbox page.** It shows the approved messages to customers. Relay sends nothing.
+- **The page makes the state with the same rules as the service.** It gets log entries and not a new state.
+  All entries of one command come together.
+- **A person starts the item again after an answer or an approval.** The item was back in the queue, and the
+  place in the team was free for other work.
