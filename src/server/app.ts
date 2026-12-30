@@ -1,12 +1,15 @@
 import { serveStatic } from '@hono/node-server/serve-static';
+import { createMcpHandler } from '@modelcontextprotocol/server';
 import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
+import { isStopped, nextFor, stageOf } from '../core/queue.ts';
 import type { Actor, RefusalCode } from '../core/types.ts';
 import type { Key, Store } from '../store/store.ts';
 import { orderShape } from './orders.ts';
+import { makeTools } from './tools.ts';
 
 export interface AppOptions {
   /** The names of this service that a browser can use, for example "127.0.0.1:4750". */
@@ -39,6 +42,7 @@ const refusal = (code: string, text: string) => ({ ok: false as const, code, tex
 
 export function makeApp(store: Store, options: AppOptions): Hono<Env> {
   const app = new Hono<Env>();
+  const { agents } = store.settings.company;
   const origins = new Set(options.hosts.map((host) => `http://${host}`));
 
   app.use(async (c, next) => {
@@ -81,11 +85,20 @@ export function makeApp(store: Store, options: AppOptions): Hono<Env> {
     return c.json({ ok: true });
   });
 
+  // --- For a session of an agent ---
+
+  app.all('/mcp', async (c) => {
+    const secret = bearerOf(c);
+    const key = secret === undefined ? undefined : store.readKey(secret);
+    if (key?.kind !== 'session') return c.json(refusal('no_key', 'This key is not valid.'), 401);
+    return createMcpHandler(() => makeTools(store, key)).fetch(c.req.raw);
+  });
+
   app.use('/api/*', async (c, next) => {
-    const bearer = /^Bearer (\S+)$/.exec(c.req.header('authorization') ?? '')?.[1];
+    const bearer = bearerOf(c);
     const secret = bearer ?? getCookie(c, COOKIE);
     const key = secret === undefined ? undefined : store.readKey(secret);
-    // A key for one use does not work in the other place.
+    // A key for one use does not work in another place. The key of a session works at /mcp only.
     if (!key || key.kind !== (bearer === undefined ? 'browser' : 'agent')) {
       return c.json(refusal('no_key', 'Sign in first.'), 401);
     }
@@ -99,13 +112,6 @@ export function makeApp(store: Store, options: AppOptions): Hono<Env> {
   });
 
   const onlyBrowser = (c: Context<Env>) => c.get('key').kind === 'browser';
-  const mayRead = (c: Context<Env>, item: string) => {
-    const key = c.get('key');
-    if (key.kind !== 'agent' || key.item === null || key.item === item) return true;
-    // An agent also needs the item that asked for its side request, and the answers to its own.
-    const own = store.item(key.item);
-    return own?.parent === item || own?.sideRequests.includes(item) === true;
-  };
   const noItem = (c: Context<Env>) => c.json(refusal('not_found', 'There is no such item.'), 404);
   const forPeople = (c: Context<Env>) =>
     c.json(refusal('not_permitted', 'This is for the browser only.'), 403);
@@ -132,19 +138,19 @@ export function makeApp(store: Store, options: AppOptions): Hono<Env> {
 
   app.get('/api/items/:id', (c) => {
     const id = c.req.param('id');
-    const item = mayRead(c, id) ? store.item(id) : undefined;
+    const item = store.item(id);
     return item ? c.json({ item }) : noItem(c);
   });
 
   app.get('/api/items/:id/log', (c) => {
     const id = c.req.param('id');
-    if (!mayRead(c, id) || !store.item(id)) return noItem(c);
+    if (!store.item(id)) return noItem(c);
     return c.json({ entries: store.log(id) });
   });
 
   app.get('/api/items/:id/results/:name/:version', (c) => {
     const { id, name, version } = c.req.param();
-    const text = mayRead(c, id) ? store.result(id, name, Number(version)) : undefined;
+    const text = store.result(id, name, Number(version));
     // Plain text only. The words of an agent never run as a page.
     return text === undefined ? noItem(c) : c.text(text);
   });
@@ -193,9 +199,6 @@ export function makeApp(store: Store, options: AppOptions): Hono<Env> {
     const key = c.get('key');
     let actor: Actor;
     if (key.kind === 'agent') {
-      if (key.item !== null && !('item' in command && command.item === key.item)) {
-        return c.json(refusal('not_permitted', `This key is for ${key.item} only.`), 403);
-      }
       actor = { kind: 'agent', id: key.agent };
     } else {
       if (as === undefined) return c.json(refusal('invalid', 'Say who acts.'), 400);
@@ -205,15 +208,54 @@ export function makeApp(store: Store, options: AppOptions): Hono<Env> {
     return answer.ok ? c.json(answer) : c.json(answer, STATUS[answer.code]);
   });
 
+  // --- For the program that starts an agent ---
+
+  /** The item that the agent can claim now, and the items that it holds. */
+  app.get('/api/next', (c) => {
+    const key = c.get('key');
+    const agent = key.kind === 'agent' && agents.find((one) => one.id === key.agent);
+    if (!agent) return c.json(refusal('not_permitted', 'This is for an agent only.'), 403);
+    const { world } = store.snapshot(0);
+    const next = nextFor(world, store.settings, agent.team);
+    const held = [...world.items.values()].filter(
+      (item) => item.holder?.kind === 'agent' && item.holder.id === agent.id,
+    );
+    return c.json({ next: 'item' in next ? next.item : null, held });
+  });
+
+  const claimShape = z.object({ claim: z.number().int() });
+  const holds = (id: string, claim: number, key: Key) => {
+    const item = store.item(id);
+    return (
+      key.kind === 'agent' &&
+      item?.claim === claim &&
+      item.holder?.kind === 'agent' &&
+      item.holder.id === key.agent
+    );
+  };
+  const ended = (c: Context<Env>) =>
+    c.json(refusal('old_claim', 'The claim has ended, or it is not yours.'), 409);
+
+  /** The key for one session. It is for one claim, so it cannot change anything after that claim. */
+  app.post('/api/items/:id/session', async (c) => {
+    const key = c.get('key');
+    const id = c.req.param('id');
+    const body = claimShape.safeParse(await json(c));
+    if (!body.success || key.kind !== 'agent' || !holds(id, body.data.claim, key)) return ended(c);
+    const { claim } = body.data;
+    const session: Key = { kind: 'session', agent: key.agent, item: id, claim };
+    const secret = store.makeKey(session, store.settings.company.limits.agentStepMinutes);
+    return c.json({ ok: true, key: secret });
+  });
+
   app.post('/api/items/:id/report', async (c) => {
     const key = c.get('key');
     const id = c.req.param('id');
-    const body = z.object({ claim: z.number().int() }).safeParse(await json(c));
-    if (key.kind !== 'agent' || !body.success || (key.item !== null && key.item !== id)) {
-      return c.json(refusal('invalid', 'Only the agent that holds the item reports.'), 400);
-    }
-    const holds = store.report(id, body.data.claim, { kind: 'agent', id: key.agent });
-    return holds ? c.json({ ok: true }) : c.json(refusal('old_claim', 'The claim has ended.'), 409);
+    const body = claimShape.safeParse(await json(c));
+    if (!body.success || key.kind !== 'agent') return ended(c);
+    if (!store.report(id, body.data.claim, { kind: 'agent', id: key.agent })) return ended(c);
+    const { world } = store.snapshot(0);
+    return c.json({ ok: true, stopped: isStopped(world, stageOf(store.item(id)!).team) });
   });
 
   app.post('/api/log/:n/blank', async (c) => {
@@ -236,6 +278,9 @@ export function makeApp(store: Store, options: AppOptions): Hono<Env> {
   }
   return app;
 }
+
+const bearerOf = (c: Context): string | undefined =>
+  /^Bearer (\S+)$/.exec(c.req.header('authorization') ?? '')?.[1];
 
 /** A form of another page cannot send this content type without a question to this service first. */
 async function json(c: Context): Promise<unknown> {

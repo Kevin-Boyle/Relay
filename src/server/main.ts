@@ -20,6 +20,12 @@ const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, () => {
   console.log('For a new link: npm run login');
 });
 
+server.once('error', (error: NodeJS.ErrnoException) => {
+  if (error.code !== 'EADDRINUSE') throw error;
+  console.error(`Port ${port} is in use. Is Relay open already? RELAY_PORT sets another port.`);
+  process.exit(1);
+});
+
 const timer = setInterval(() => store.sweep(), 10_000);
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {

@@ -191,8 +191,9 @@ describe('the clock', () => {
 
 describe('keys', () => {
   test('end at their time, and the database does not have them', () => {
-    const secret = store.makeKey({ kind: 'agent', agent: 'docs-agent', item: 'W-1' }, 30);
-    expect(store.readKey(secret)).toEqual({ kind: 'agent', agent: 'docs-agent', item: 'W-1' });
+    const key = { kind: 'session', agent: 'docs-agent', item: 'W-1', claim: 3 } as const;
+    const secret = store.makeKey(key, 30);
+    expect(store.readKey(secret)).toEqual(key);
     const raw = new Database(join(folder, 'relay.db'));
     expect(JSON.stringify(raw.prepare('select * from keys').all())).not.toContain(secret);
     raw.close();

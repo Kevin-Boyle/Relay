@@ -42,11 +42,14 @@ function claim(id: string): { actor: Actor; claim: number } {
   return { actor: person(worker.id), claim: store.item(id)!.claim };
 }
 
-function write(id: string) {
+function write(id: string, own: Record<string, string>) {
   let held = claim(id);
   const stage = stageOf(store.item(id)!);
   for (const name of stage.makes) {
-    run({ do: 'add_result', item: id, claim: held.claim, name, text: texts[name]! }, held.actor);
+    run(
+      { do: 'add_result', item: id, claim: held.claim, name, text: own[name] ?? texts[name]! },
+      held.actor,
+    );
   }
   if (stage.gate) {
     run({ do: 'request_approval', item: id, claim: held.claim }, held.actor);
@@ -57,17 +60,17 @@ function write(id: string) {
   return held;
 }
 
-function step(id: string) {
-  const held = write(id);
+function step(id: string, own: Record<string, string>) {
+  const held = write(id, own);
   const note = { done: 'The text is ready.', next: 'Continue with the next part.', watch: '' };
   run({ do: 'hand_off', item: id, claim: held.claim, note }, held.actor);
 }
 
-function item(title: string, steps: number): string {
+function item(title: string, steps: number, own: Record<string, string> = {}): string {
   const type = 'customer-feature-rollout';
   const outcome = 'Each paid account can use it, and knows that it is there.';
   const id = run({ do: 'create', type, title, outcome, owner: 'priya' }, person('priya'));
-  for (let i = 0; i < steps; i++) step(id);
+  for (let i = 0; i < steps; i++) step(id, own);
   return id;
 }
 
@@ -86,8 +89,19 @@ run(
 );
 run({ do: 'request_approval', item: approval, claim: ravi.claim }, ravi.actor);
 
-item('Webhook retries', 2);
-item('Shared dashboards', 2);
+// The docs agent has all facts for the first page. For the second one a decision is missing.
+item('Export saved reports to CSV', 2, {
+  scope:
+    'Paid plans get an Export button on each saved report. It makes a CSV file. Trial accounts do not get it. Each person who can see a report can export it.',
+  'solution-note':
+    'It works for all paid accounts. Open a saved report, choose Export, then CSV. The browser downloads the file. Limit: 100,000 rows. A longer report stops at that row, and the last line of the file says so. Dates are in UTC.',
+});
+item('Automatic deletion of old files', 2, {
+  scope:
+    'An administrator can set files to be deleted after a number of days. The shortest time is 30 days. A deleted file can be restored for some time.',
+  'solution-note':
+    'The setting is in Settings, Storage, Delete old files. It is off at first. It runs each night at 02:00 UTC. A deleted file can stay in the bin for 14 days or for 30 days. Both work, and nobody has decided yet. Customers must know the number before they turn it on.',
+});
 
 const question = item('Export feature for 12 pilot customers', 1);
 const sam = claim(question);

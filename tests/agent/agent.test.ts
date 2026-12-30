@@ -1,0 +1,349 @@
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { type AddressInfo, createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { serve } from '@hono/node-server';
+import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { Api } from '../../src/agent/api.ts';
+import { ALLOWED, runClaude, sessionOptions, toolProblem } from '../../src/agent/claude.ts';
+import { Dispatcher, type Job, NoModel, type Runner } from '../../src/agent/dispatcher.ts';
+import { PERSON, stepHistory } from '../../src/agent/history.ts';
+import { loadAgents } from '../../src/agent/settings.ts';
+import type { Actor } from '../../src/core/types.ts';
+import { makeApp } from '../../src/server/app.ts';
+import { type Order, Store } from '../../src/store/store.ts';
+import { note, person, settings } from '../helpers.ts';
+import { ScriptModel } from './model.ts';
+
+let folder: string;
+let store: Store;
+let server: ReturnType<typeof serve>;
+let url: string;
+let count = 0;
+const agent = { ...loadAgents(['docs-agent'])[0]!, waitAfterFailureSeconds: 0 };
+
+beforeEach(async () => {
+  folder = mkdtempSync(join(tmpdir(), 'relay-'));
+  store = new Store(folder, settings);
+  const port = await new Promise<number>((resolve) => {
+    const probe = createServer().listen(0, '127.0.0.1', () => {
+      const { port } = probe.address() as AddressInfo;
+      probe.close(() => resolve(port));
+    });
+  });
+  url = `http://127.0.0.1:${port}`;
+  const app = makeApp(store, { hosts: [`127.0.0.1:${port}`], operator: 'tester' });
+  await new Promise<void>((resolve) => {
+    server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, () => resolve());
+  });
+});
+afterEach(() => {
+  server.close();
+  if ('closeAllConnections' in server) server.closeAllConnections();
+  store.close();
+  rmSync(folder, { recursive: true });
+});
+
+function run(order: Order, actor: Actor) {
+  const answer = store.run(order, actor, `request-${++count}`);
+  if (!answer.ok) throw new Error(`${order.do}: ${answer.text}`);
+  return answer.item!;
+}
+
+/** An item in the queue of the docs team. */
+function toDocs(title = 'Export feature'): string {
+  const id = run(
+    { do: 'create', type: 'customer-feature-rollout', title, outcome: 'Used.', owner: 'priya' },
+    person('priya'),
+  );
+  for (const [who, name] of [
+    ['priya', 'scope'],
+    ['sam', 'solution-note'],
+  ] as const) {
+    run({ do: 'claim', item: id }, person(who));
+    const { claim } = store.item(id)!;
+    run({ do: 'add_result', item: id, claim, name, text: `The ${name}.` }, person(who));
+    run({ do: 'hand_off', item: id, claim, note }, person(who));
+  }
+  return id;
+}
+
+type Call = (
+  name: string,
+  input?: Record<string, unknown>,
+) => Promise<{ text: string; bad: boolean }>;
+
+/** A session with a script in the place of the model. It uses the real tools over the real connection. */
+async function withTools<T>(
+  job: Pick<Job, 'mcpUrl' | 'key'>,
+  work: (call: Call, client: Client) => Promise<T>,
+) {
+  const client = new Client({ name: 'script', version: '1' });
+  const headers = { authorization: `Bearer ${job.key}` };
+  await client.connect(
+    new StreamableHTTPClientTransport(new URL(job.mcpUrl), { requestInit: { headers } }),
+  );
+  try {
+    return await work(async (name, input = {}) => {
+      const result = await client.callTool({ name, arguments: input });
+      const [first] = result.content as { type: string; text: string }[];
+      return { text: first!.text, bad: result.isError === true };
+    }, client);
+  } finally {
+    await client.close();
+  }
+}
+
+const script =
+  (work: (call: Call, job: Job) => Promise<unknown>): Runner =>
+  (job) =>
+    withTools(job, async (call) => {
+      await work(call, job);
+      return 'script';
+    });
+
+const writesPage = script(async (call) => {
+  await call('get_work');
+  expect((await call('save_result', { name: 'doc-page', text: '# Export' })).bad).toBe(false);
+  expect((await call('hand_off', note)).bad).toBe(false);
+});
+
+const newKey = () => store.makeKey({ kind: 'agent', agent: agent.id }, 60);
+const dispatcher = (runner: Runner, change = {}) =>
+  new Dispatcher(new Api(url, newKey), { ...agent, ...change }, runner, () => {}, 30);
+const kinds = (id: string) => store.log(id).map((entry) => entry.kind);
+
+describe('the docs agent', () => {
+  test('finishes a step', async () => {
+    const id = toDocs();
+    const one = dispatcher(writesPage);
+    expect(await one.once()).toBe(true);
+    expect(store.item(id)).toMatchObject({ status: 'queued', stage: 3 });
+    expect(store.result(id, 'doc-page', 1)).toBe('# Export');
+    expect(store.item(id)!.results.at(-1)!.by).toEqual({ kind: 'agent', id: 'docs-agent' });
+    expect(await one.once()).toBe(false);
+    expect(store.differences()).toEqual([]);
+  });
+
+  test('asks a question, and the next session has the answer', async () => {
+    const id = toDocs();
+    const one = dispatcher(
+      script(async (call) => {
+        const work = JSON.parse((await call('get_work')).text);
+        const answered = work.log.find((entry: { kind: string }) => entry.kind === 'answered');
+        if (answered) {
+          expect(answered.text).toBe('Paid plans. Not the trial.');
+          await call('save_result', { name: 'doc-page', text: '# Export, paid plans' });
+          await call('hand_off', note);
+          return;
+        }
+        const options = [
+          { id: 'paid', label: 'Paid plans', effect: 'x' },
+          { id: 'all', label: 'All plans', effect: 'y' },
+        ];
+        const asked = { question: 'Who gets it?', options, recommended: 'paid' };
+        expect((await call('ask_person', { ...asked, options: options.slice(1) })).bad).toBe(true);
+        expect((await call('ask_person', asked)).bad).toBe(false);
+        // The claim has ended with the question.
+        expect((await call('save_result', { name: 'doc-page', text: 'late' })).bad).toBe(true);
+      }),
+    );
+    await one.once();
+    const { waiting } = store.item(id)!;
+    if (waiting?.on !== 'question') throw new Error('no question is open');
+    expect(waiting.question.to).toEqual(['ines']);
+    expect(await one.once()).toBe(false);
+    const answer = { choice: 'paid', text: 'Not the trial.' };
+    run({ do: 'answer', item: id, question: waiting.question.id, ...answer }, person('ines'));
+    await one.once();
+    expect(store.item(id)!.stage).toBe(3);
+  });
+
+  test('continues after a session that ended in the middle', async () => {
+    const id = toDocs();
+    let old: Job | undefined;
+    const broken = dispatcher(
+      script(async (call, job) => {
+        old = job;
+        await call('save_result', { name: 'doc-page', text: 'Half a page' });
+        throw new Error('the process was killed');
+      }),
+    );
+    await broken.once();
+    expect(store.item(id)).toMatchObject({ status: 'queued', stage: 2, front: true });
+    expect(store.log(id).findLast((entry) => entry.kind === 'released')!.text).toContain('killed');
+    await dispatcher(
+      script(async (call, job) => {
+        // The old session is still alive somewhere, and tries to write.
+        await withTools(old!, async (late) => {
+          expect((await late('save_result', { name: 'doc-page', text: 'late' })).text).toMatch(
+            /ended/,
+          );
+          expect((await late('get_work')).bad).toBe(true);
+        });
+        expect((await call('read_result', { name: 'doc-page' })).text).toBe('Half a page');
+        await writesPage(job);
+      }),
+    ).once();
+    expect(store.item(id)!.stage).toBe(3);
+    expect(store.result(id, 'doc-page', 2)).toBe('# Export');
+  });
+
+  test('gives the item back after a crash of its program', async () => {
+    const id = toDocs();
+    run({ do: 'claim', item: id }, { kind: 'agent', id: agent.id });
+    await dispatcher(writesPage).releaseOld();
+    expect(store.item(id)).toMatchObject({ status: 'queued', front: true });
+  });
+
+  test('leaves a step to a person after three failures', async () => {
+    const id = toDocs();
+    let sessions = 0;
+    const one = dispatcher(async () => {
+      sessions++;
+      throw new Error('no connection to the model');
+    });
+    for (let i = 0; i < 4; i++) await one.once();
+    expect(sessions).toBe(3);
+    const { waiting } = store.item(id)!;
+    if (waiting?.on !== 'question') throw new Error('no question is open');
+    expect(waiting.question.text).toContain('no connection to the model');
+    run(
+      { do: 'answer', item: id, question: waiting.question.id, choice: PERSON, text: '' },
+      person('ines'),
+    );
+    expect(await one.once()).toBe(false);
+    run({ do: 'claim', item: id }, person('ines'));
+  });
+
+  test('stops without a sign-in, and does not blame the item', async () => {
+    const id = toDocs();
+    const one = dispatcher(async () => {
+      throw new NoModel('Not signed in.', true);
+    });
+    await one.work();
+    expect(store.item(id)!.status).toBe('queued');
+    expect(stepHistory(store.log(id)).failures).toBe(0);
+  });
+
+  test('starts no more sessions than its limit for a day', async () => {
+    toDocs('One');
+    toDocs('Two');
+    const one = dispatcher(writesPage, { sessionsPerDay: 1 });
+    expect(await one.once()).toBe(true);
+    expect(await one.once()).toBe(false);
+  });
+});
+
+/** A session that never ends by itself. */
+const waits: Runner = ({ signal }) =>
+  new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted'))));
+
+describe('a person ends a session', () => {
+  test('with a stop of all work', async () => {
+    const id = toDocs();
+    const one = dispatcher(waits);
+    const end = one.once();
+    await vi.waitFor(() => expect(store.item(id)!.status).toBe('in_work'));
+    run({ do: 'stop', team: null, reason: 'x' }, person('priya'));
+    await end;
+    expect(store.item(id)).toMatchObject({ status: 'queued', holder: null });
+    expect(await one.once()).toBe(false);
+    run({ do: 'start', team: null }, person('priya'));
+    // The stop was not a failure of the agent.
+    expect(store.log(id).findLast((entry) => entry.kind === 'released')!.text).toMatch(/^Paused:/);
+    await dispatcher(writesPage).once();
+    expect(store.item(id)!.stage).toBe(3);
+  });
+
+  test('when the lead takes the item back', async () => {
+    const id = toDocs();
+    const end = dispatcher(waits).once();
+    await vi.waitFor(() => expect(store.item(id)!.status).toBe('in_work'));
+    run({ do: 'take_back', item: id, reason: 'I do it' }, person('ines'));
+    await end;
+    expect(kinds(id).filter((kind) => kind === 'released')).toHaveLength(1);
+  });
+});
+
+describe('what a session can reach', () => {
+  function sessionKey(id: string) {
+    run({ do: 'claim', item: id }, { kind: 'agent', id: agent.id });
+    const { claim } = store.item(id)!;
+    return store.makeKey({ kind: 'session', agent: agent.id, item: id, claim }, 30);
+  }
+
+  test('has the tools of Relay and nothing else', async () => {
+    const key = sessionKey(toDocs());
+    await withTools({ mcpUrl: `${url}/mcp`, key }, async (_, client) => {
+      const { tools } = await client.listTools();
+      expect(tools.map((one) => `mcp__relay__${one.name}`).sort()).toEqual([...ALLOWED].sort());
+    });
+    const item = store.item('W-1')!;
+    const signal = new AbortController().signal;
+    vi.stubEnv('RELAY_DATA', 'secret');
+    const options = sessionOptions({ agent, item, mcpUrl: url, key, signal }, '/tmp');
+    vi.unstubAllEnvs();
+    expect(options).toMatchObject({
+      tools: [],
+      permissionMode: 'dontAsk',
+      settingSources: [],
+      strictMcpConfig: true,
+    });
+    expect(options.env).not.toHaveProperty('RELAY_DATA');
+    expect(toolProblem(ALLOWED)).toBeNull();
+    expect(toolProblem([...ALLOWED, 'Bash'])).toContain('Bash');
+    expect(toolProblem(ALLOWED.slice(1))).toContain(ALLOWED[0]);
+  });
+
+  test('reads its item and not another one', async () => {
+    const id = toDocs('One');
+    const other = toDocs('Two');
+    await withTools({ mcpUrl: `${url}/mcp`, key: sessionKey(id) }, async (call) => {
+      expect((await call('read_result', { name: 'scope' })).text).toBe('The scope.');
+      expect((await call('read_result', { name: 'scope', item: other })).text).toMatch(/no such/);
+      expect((await call('request_approval')).bad).toBe(true);
+      expect((await call('hand_off', note)).text).toBe('Still to make: doc-page.');
+    });
+  });
+
+  test('does not open the web service', async () => {
+    const headers = { authorization: `Bearer ${sessionKey(toDocs())}` };
+    for (const path of ['/api/state', '/api/items/W-1', '/api/next', '/api/events']) {
+      expect((await fetch(url + path, { headers })).status, path).toBe(401);
+    }
+  });
+});
+
+test('the real Agent SDK does a step with the tools of Relay and refuses all others', async () => {
+  const id = toDocs();
+  const model = new ScriptModel([
+    ['mcp__relay__get_work', {}],
+    ['Bash', { command: `touch ${folder}/escaped` }],
+    ['mcp__relay__save_result', { name: 'doc-page', text: '# Export' }],
+    ['mcp__relay__hand_off', note],
+  ]);
+  const home = mkdtempSync(join(tmpdir(), 'relay-home-'));
+  // The test must not use the account or the settings of the person who runs it.
+  for (const name of Object.keys(process.env)) {
+    if (/^(CLAUDE|ANTHROPIC)/.test(name)) vi.stubEnv(name, undefined);
+  }
+  vi.stubEnv('CLAUDE_CONFIG_DIR', home);
+  vi.stubEnv('ANTHROPIC_API_KEY', 'not-a-key');
+  vi.stubEnv('ANTHROPIC_BASE_URL', await model.start());
+  vi.stubEnv('CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', '1');
+  try {
+    const said: string[] = [];
+    await new Dispatcher(new Api(url, newKey), agent, runClaude, (text) => said.push(text)).once();
+    expect(store.item(id), said.join('\n')).toMatchObject({ stage: 3, status: 'queued' });
+    expect(store.result(id, 'doc-page', 1)).toBe('# Export');
+    expect(existsSync(join(folder, 'escaped'))).toBe(false);
+    const offered = model.requests.flatMap((one) => one.tools?.map((tool) => tool.name) ?? []);
+    expect([...new Set(offered)].sort()).toEqual([...ALLOWED].sort());
+  } finally {
+    vi.unstubAllEnvs();
+    model.stop();
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);

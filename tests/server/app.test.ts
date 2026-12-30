@@ -74,8 +74,8 @@ async function login(): Promise<string> {
 }
 
 const browser = () => ({ cookie, origin: base });
-const agentKey = (item: string | null) => ({
-  authorization: `Bearer ${store.makeKey({ kind: 'agent', agent: 'docs-agent', item }, 30)}`,
+const agentKey = () => ({
+  authorization: `Bearer ${store.makeKey({ kind: 'agent', agent: 'docs-agent' }, 30)}`,
 });
 const command = (order: unknown, as = 'priya', headers: Record<string, string> = browser()) =>
   post('/api/commands', { request: `request-${++count}`, as, command: order }, headers);
@@ -144,26 +144,24 @@ describe('who can call', () => {
 });
 
 describe('an agent key', () => {
-  test('works for its own item only', async () => {
+  test('opens the work and not the pages of people', async () => {
     await command(newItem);
-    await command(newItem);
-    const headers = agentKey('W-1');
+    const headers = agentKey();
     expect((await fetch(`${base}/api/items/W-1`, { headers })).status).toBe(200);
-    expect((await fetch(`${base}/api/items/W-2`, { headers })).status).toBe(404);
     expect((await fetch(`${base}/api/state`, { headers })).status).toBe(403);
-    const other = { do: 'comment', item: 'W-2', text: 'x' };
-    expect((await command(other, 'priya', headers)).status).toBe(403);
-    expect((await command({ do: 'stop', team: null, reason: 'x' }, 'priya', headers)).status).toBe(
-      403,
-    );
+    expect((await fetch(`${base}/api/events`, { headers })).status).toBe(403);
+    expect((await post('/api/log/1/blank', {}, headers)).status).toBe(403);
+    expect((await post('/mcp', {}, headers)).status).toBe(401);
+    const stop = { do: 'stop', team: null, reason: 'x' };
+    expect((await command(stop, 'priya', headers)).status).toBe(403);
   });
 
   test('cannot act as a person', async () => {
     await command(newItem);
-    await command({ do: 'comment', item: 'W-1', text: 'x' }, 'priya', agentKey('W-1'));
+    await command({ do: 'comment', item: 'W-1', text: 'x' }, 'priya', agentKey());
     expect(store.log('W-1').at(-1)!.actor).toEqual({ kind: 'agent', id: 'docs-agent' });
     const cancel = { do: 'cancel', item: 'W-1', reason: 'x' };
-    expect((await command(cancel, 'priya', agentKey('W-1'))).status).toBe(403);
+    expect((await command(cancel, 'priya', agentKey())).status).toBe(403);
   });
 });
 
