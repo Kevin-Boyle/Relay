@@ -512,3 +512,36 @@ details + details {
     min-width: 0;
   }
 }
+
+.floor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 24px;
+  align-items: start;
+}
+.floorView {
+  position: sticky;
+  top: 16px;
+  height: min(66vh, 640px);
+  min-height: 360px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #eef1f4;
+}
+.floorView canvas {
+  display: block;
+  touch-action: none;
+}
+.floorView p {
+  padding: 24px;
+}
+@media (max-width: 900px) {
+  .floor {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .floorView {
+    position: static;
+    height: 56vh;
+  }
+}

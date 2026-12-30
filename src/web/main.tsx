@@ -3,12 +3,16 @@ import '@fontsource/ibm-plex-sans/latin-500.css';
 import '@fontsource/ibm-plex-sans/latin-600.css';
 import '@fontsource/ibm-plex-mono/latin-400.css';
 import './style.css';
-import { StrictMode, useEffect, useState } from 'react';
+import { lazy, StrictMode, Suspense, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { ended } from '../core/queue.ts';
 import type { Item } from '../core/types.ts';
 import { Ask } from './asks.tsx';
 import { Board } from './board.tsx';
+
+// The floor brings the 3D library, so the other pages do not load it.
+const FloorPage = lazy(() => import('./floor/Floor.tsx'));
+
 import { ItemPage, ResultText } from './item.tsx';
 import {
   Choice,
@@ -41,7 +45,8 @@ function App() {
     .sort((a, b) => waitsSince(a) - waitsSince(b));
 
   const item = /^\/items\/([^/]+)$/.exec(path)?.[1];
-  const title = item ?? { '/': 'Needs you', '/board': 'Board', '/outbox': 'Outbox' }[path];
+  const title =
+    item ?? { '/': 'Needs you', '/board': 'Board', '/floor': 'Floor', '/outbox': 'Outbox' }[path];
   useEffect(() => {
     document.title = `${asks.length > 0 ? `(${asks.length}) ` : ''}${title ?? 'Relay'} · Relay`;
   }, [title, asks.length]);
@@ -94,6 +99,10 @@ function App() {
         <ItemPage key={item} id={decodeURIComponent(item)} />
       ) : path === '/board' ? (
         <Board />
+      ) : path === '/floor' ? (
+        <Suspense fallback={<main className="narrow">Loading.</main>}>
+          <FloorPage />
+        </Suspense>
       ) : path === '/outbox' ? (
         <Outbox />
       ) : path === '/' ? (
@@ -117,6 +126,7 @@ function Header({ path, count }: { path: string; count: number }) {
   const pages: [string, string][] = [
     ['/', 'Needs you'],
     ['/board', 'Board'],
+    ['/floor', 'Floor'],
     ['/outbox', 'Outbox'],
   ];
   return (

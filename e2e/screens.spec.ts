@@ -141,6 +141,53 @@ test('one item goes through six teams by hand', async ({ page, service, errors }
   expect(errors).toEqual([]);
 });
 
+test('the floor shows an item at two teams at the same time', async ({ page, service, errors }) => {
+  await page.goto(service.link);
+  await page.getByRole('link', { name: 'Board', exact: true }).click();
+  await newItem(page, 'Export feature');
+  await doStage(page, 'Priya', 'Scope', 'Paid plans.');
+  await handOff(page);
+  await doStage(page, 'Sam', 'Solution note', 'All accounts can use it.');
+  await handOff(page);
+  await page.getByRole('link', { name: 'Floor' }).click();
+  const view = page.locator('.floorView');
+  await expect(view).toHaveAttribute('data-drawn', '1', { timeout: 30_000 });
+  await expect(view).toHaveAttribute('data-tokens', '2');
+  // The list has the same work as the picture, for the keyboard and for a screen reader.
+  const boxes = page.getByRole('button', { name: /W-1 Export feature/ });
+  await expect(boxes).toHaveCount(2);
+  await boxes.first().click();
+  await expect(page.getByText('Another team has this item at the same time.')).toBeVisible();
+  await expect(page.getByText('Documentation. In the queue of Docs').first()).toBeVisible();
+  await noFaults(page);
+  await shot(page, 'floor');
+  // The picture is not empty: it has more than the colour of the ground.
+  const colours = await page.evaluate(
+    () =>
+      new Promise<number>((resolve) => {
+        // The browser keeps the picture only until the end of the frame, so the copy is made in a frame.
+        requestAnimationFrame(() => {
+          const canvas = document.querySelector<HTMLCanvasElement>('.floorView canvas')!;
+          const copy = document.createElement('canvas');
+          copy.width = 64;
+          copy.height = 64;
+          const context = copy.getContext('2d')!;
+          context.drawImage(canvas, 0, 0, 64, 64);
+          const { data } = context.getImageData(0, 0, 64, 64);
+          const seen = new Set<string>();
+          for (let i = 0; i < data.length; i += 4) {
+            seen.add(`${data[i]! >> 4} ${data[i + 1]! >> 4} ${data[i + 2]! >> 4}`);
+          }
+          resolve(seen.size);
+        });
+      }),
+  );
+  expect(colours).toBeGreaterThan(3);
+  await page.getByRole('link', { name: 'Open W-1' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Export feature');
+  expect(errors).toEqual([]);
+});
+
 test('a stop shows on all pages, and nothing moves', async ({ page, service }) => {
   await page.goto(service.link);
   await newItem(page, 'Saved filters');
@@ -214,5 +261,11 @@ test.describe('on a phone', () => {
     await page.getByRole('link', { name: 'Board' }).first().click();
     await noFaults(page);
     await shot(page, 'phone-board');
+    await page.getByRole('link', { name: 'Floor' }).click();
+    await expect(page.locator('.floorView')).toHaveAttribute('data-drawn', '1', {
+      timeout: 30_000,
+    });
+    await noFaults(page);
+    await shot(page, 'phone-floor');
   });
 });
