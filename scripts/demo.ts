@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { stageOf } from '../src/core/queue.ts';
-import type { Actor } from '../src/core/types.ts';
+import { placesOf } from '../src/core/queue.ts';
+import type { Actor, Stage } from '../src/core/types.ts';
 import { options } from '../src/server/options.ts';
 import { loadSettings } from '../src/server/settings.ts';
 import { type Order, Store } from '../src/store/store.ts';
@@ -34,17 +34,27 @@ function run(order: Order, actor: Actor): string {
   return answer.item ?? '';
 }
 
-function claim(id: string): { actor: Actor; claim: number } {
-  const stage = stageOf(store.item(id)!);
+/** The stage that is next in the order of the route, or the named one. */
+function placeOf(id: string, stage?: string) {
+  const places = placesOf(store.item(id)!);
+  const place = places.find((one) =>
+    stage === undefined ? one.step.status === 'queued' : one.stage.id === stage,
+  );
+  if (!place) throw new Error(`${id} has no stage to do`);
+  return place;
+}
+
+function claim(id: string, stageId?: string): { actor: Actor; claim: number; stage: Stage } {
+  const { stage } = placeOf(id, stageId);
   const { people } = settings.company;
   const worker = people.find((one) => one.team === stage.team && one.id !== stage.gate?.approver)!;
-  run({ do: 'claim', item: id }, person(worker.id));
-  return { actor: person(worker.id), claim: store.item(id)!.claim };
+  run({ do: 'claim', item: id, stage: stage.id }, person(worker.id));
+  return { actor: person(worker.id), claim: placeOf(id, stage.id).step.claim, stage };
 }
 
 function write(id: string, own: Record<string, string>) {
   let held = claim(id);
-  const stage = stageOf(store.item(id)!);
+  const { stage } = held;
   for (const name of stage.makes) {
     run(
       { do: 'add_result', item: id, claim: held.claim, name, text: own[name] ?? texts[name]! },
@@ -55,7 +65,7 @@ function write(id: string, own: Record<string, string>) {
     run({ do: 'request_approval', item: id, claim: held.claim }, held.actor);
     const approver = person(stage.gate.approver);
     run({ do: 'decide', item: id, version: 1, approve: true, reason: '' }, approver);
-    held = claim(id);
+    held = claim(id, stage.id);
   }
   return held;
 }
@@ -78,10 +88,13 @@ const done = item('Dark theme', 6);
 run({ do: 'accept', item: done, confirmed: ['plan'] }, person('priya'));
 item('Audit log export for admins', 6);
 claim(item('Two-step login', 5));
-item('Saved filters', 4);
+// Two teams work on this item at the same time.
+const both = item('Saved filters', 2);
+claim(both, 'documentation');
+claim(both, 'plan');
 
 const approval = item('Scheduled reports for all plans', 3);
-const ravi = claim(approval);
+const ravi = claim(approval, 'launch');
 const launch = 'Reports can now arrive by email each morning, week or month.';
 run(
   { do: 'add_result', item: approval, claim: ravi.claim, name: 'launch-note', text: launch },
@@ -128,7 +141,21 @@ run(
   },
   sam.actor,
 );
-claim(item('Regional data storage', 1));
+// A subtask for another team. The team that asked continues with its own work.
+const regions = item('Regional data storage', 1);
+const asks = claim(regions);
+run(
+  {
+    do: 'subtask',
+    item: regions,
+    claim: asks.claim,
+    team: 'accounts',
+    title: 'List the accounts that must keep data in the EU',
+    outcome: 'A list of the accounts with a contract that names a region.',
+    wait: false,
+  },
+  asks.actor,
+);
 item('Bulk invite by file', 0);
 item('Usage alerts for admins', 0);
 if (now > Date.now()) throw new Error('The made-up work ends in the future');

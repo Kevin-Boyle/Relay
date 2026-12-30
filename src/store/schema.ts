@@ -35,7 +35,12 @@ create table if not exists items (
 );
 create index if not exists items_ended on items (ended);
 create table if not exists stopped (scope text primary key);
-create table if not exists reports (item text primary key, claim integer not null, at integer not null);
+create table if not exists step_reports (
+  item text not null,
+  claim integer not null,
+  at integer not null,
+  primary key (item, claim)
+);
 create table if not exists requests (
   id text not null,
   actor text not null,

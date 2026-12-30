@@ -4,7 +4,7 @@ Places where the code does more than the plan says, or something different, with
 
 ## Rules
 
-- **An item can make three side requests in its life.** The plan says three open ones. An item waits
+- **(Replaced, see the last section.) An item can make three side requests in its life.** The plan says three open ones. An item waits
   while its side request is open, so it never has more than one open. The limit on the total stops an
   agent that asks without an end.
 - **Returned work and side requests pass the second team limit.** That limit counts work and waiting
@@ -59,4 +59,31 @@ Places where the code does more than the plan says, or something different, with
   work, so an agent without work cannot keep another one waiting.
 - **The product agent writes the scope from the title and the outcome.** A new item has nothing else. The
   agent asks when they do not say who gets the feature.
+- **A session has 60 seconds to end by itself after its claim ended.** The run with the real model showed
+  that a stop right after the handoff made four of five sessions look failed and lost their cost.
 - **Not built yet from step 5 of the plan:** the notice in Slack and the command line tool.
+
+## Work at the same time and subtasks
+
+Kevin saw the six agents work and said that work is not always one handoff after another. These
+decisions change the first design.
+
+- **A route is a graph.** A stage names the stages that it comes after. Two stages that come after the same
+  stage start together. A stage that comes after two stages waits for both. Without a name, a stage comes
+  after the one before it in the list, so an old route still works.
+- **An item has one step for each stage.** Each step has its own holder, queue place, question and approval.
+  The item itself is only open, ready or ended.
+- **A claim number names the step.** No two claims of one item have the same number, so the commands of a
+  holder need no stage.
+- **A subtask replaces the side request.** It is a stage that a holder adds to the item for another team. It
+  is not a second item. The holder chooses to continue or to stop until it is done. The stage cannot hand
+  off while its subtask is open. The owner or the team that asked can drop it.
+- **An agent always stops for its subtask.** It has no memory between sessions.
+- **A subtask takes no seat in the limits of a team.** The stage that asked holds a seat until the subtask is
+  done. With a seat for the subtask, two full teams with a subtask for each other would wait without an end.
+  The random test found this.
+- **An item can get six subtasks in its life,** and a subtask cannot have a subtask.
+- **Work that goes back starts again only what follows it.** A stage at the same time that does not follow
+  the target continues. Subtasks of the stages that start again go away.
+- **A session reads the results of its own item only.** Subtasks are in the same item, so the tool takes no
+  item.

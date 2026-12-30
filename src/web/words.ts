@@ -1,5 +1,5 @@
-import { stageOf, teamOf } from '../core/queue.ts';
-import type { Actor, EventKind, Item, Settings } from '../core/types.ts';
+import { ended, openPlaces, type Place, placesOf, teamOf } from '../core/queue.ts';
+import type { Actor, EventKind, Item, Settings, Stage } from '../core/types.ts';
 
 export function waited(ms: number): string {
   const minutes = Math.max(0, Math.floor(ms / 60_000));
@@ -46,48 +46,85 @@ export const resultName = (name: string): string => {
 };
 
 /** The people who can do the work of this stage. The approver of a gate cannot do its work. */
-export const workersOf = (settings: Settings, item: Item): string[] => {
-  const stage = stageOf(item);
-  return settings.company.people
+export const workersOf = (settings: Settings, stage: Stage): string[] =>
+  settings.company.people
     .filter((one) => one.team === stage.team && one.id !== stage.gate?.approver)
     .map((one) => one.id);
-};
 
-/** The people whose answer the item waits for. */
-export function waitsFor(item: Item): string[] {
-  if (item.status === 'ready') return [item.accepter];
-  if (item.waiting?.on === 'question') return item.waiting.question.to;
-  if (item.waiting?.on === 'approval') return [item.waiting.approver];
-  return [];
+/** One decision that people owe to an item. Without a place it is the acceptance at the end. */
+export interface Owed {
+  place: Place | null;
+  people: string[];
+  since: number;
 }
 
-export const waitsSince = (item: Item): number => item.waiting?.since ?? item.readyAt ?? 0;
-
-export function stateLine(settings: Settings, item: Item, now: number): string {
-  const team = teamName(settings, stageOf(item).team);
-  if (item.waiting) {
-    const time = waited(now - item.waiting.since);
-    if (item.waiting.on === 'side_request') {
-      return `Waiting for the side request ${item.waiting.child}, for ${time}`;
+/** An item with stages at the same time can wait for more than one decision. */
+export function owedOf(item: Item): Owed[] {
+  if (item.status === 'ready') {
+    return [{ place: null, people: [item.accepter], since: item.readyAt ?? 0 }];
+  }
+  if (ended(item)) return [];
+  return placesOf(item).flatMap((place): Owed[] => {
+    const { waiting } = place.step;
+    if (waiting?.on === 'question') {
+      return [{ place, people: waiting.question.to, since: waiting.since }];
     }
-    const names = waitsFor(item).map((id) => personName(settings, id));
-    const what = item.waiting.on === 'question' ? 'answer a question' : 'decide an approval';
+    if (waiting?.on === 'approval') {
+      return [{ place, people: [waiting.approver], since: waiting.since }];
+    }
+    return [];
+  });
+}
+
+/** The people whose answer the item waits for. */
+export const waitsFor = (item: Item): string[] => owedOf(item).flatMap((one) => one.people);
+
+export const waitsSince = (item: Item): number => Math.min(...owedOf(item).map((one) => one.since));
+
+/** The state of one step, without the name of its stage. */
+export function stepLine(settings: Settings, { item, stage, step }: Place, now: number): string {
+  const team = teamName(settings, stage.team);
+  const { waiting } = step;
+  if (waiting) {
+    const time = waited(now - waiting.since);
+    if (waiting.on === 'subtask') {
+      const subtask = item.stages.find((one) => one.id === waiting.stage);
+      return `Waiting for the subtask “${subtask?.name ?? waiting.stage}”, for ${time}`;
+    }
+    const people = waiting.on === 'question' ? waiting.question.to : [waiting.approver];
+    const names = people.map((id) => personName(settings, id));
+    const what = waiting.on === 'question' ? 'answer a question' : 'decide an approval';
     return `Waiting for ${names.join(' or ')} to ${what}, for ${time}`;
   }
-  switch (item.status) {
+  switch (step.status) {
     case 'queued':
-      return `In the queue of ${team}, for ${waited(now - item.queuedAt)}`;
+      return `In the queue of ${team}, for ${waited(now - step.queuedAt)}`;
     case 'in_work':
-      return `${actorName(settings, item.holder!)} works on it, for ${waited(now - item.claimedAt!)}`;
+      return `${actorName(settings, step.holder!)} works on it, for ${waited(now - step.claimedAt!)}`;
+    case 'done':
+      return 'Done';
+    case 'dropped':
+      return 'Not necessary any more';
+    default:
+      return 'Starts when the stages before it are done';
+  }
+}
+
+export function stateLine(settings: Settings, item: Item, now: number): string {
+  switch (item.status) {
     case 'ready':
       return `All stages are done. ${personName(settings, item.accepter)} accepts the result next`;
     case 'accepted':
       return 'Accepted. The work is complete';
     case 'cancelled':
       return 'Cancelled';
-    default:
+    case 'declined':
       return 'Declined';
   }
+  const open = openPlaces(item);
+  if (open.length === 1) return `${open[0]!.stage.name}. ${stepLine(settings, open[0]!, now)}`;
+  const teams = [...new Set(open.map((place) => teamName(settings, place.stage.team)))];
+  return `${open.length} stages are open at the same time: ${teams.join(', ')}`;
 }
 
 export const KIND: Record<EventKind, string> = {
@@ -107,8 +144,8 @@ export const KIND: Record<EventKind, string> = {
   refused: 'Not approved',
   handed_off: 'Handed off',
   sent_back: 'Sent back',
-  side_request: 'Asked another team',
-  side_ended: 'Side request ended',
+  subtask_added: 'Gave a subtask',
+  subtask_ended: 'Subtask ended',
   rerouted: 'Route changed',
   reordered: 'Order changed',
   expedited: 'Expedite',

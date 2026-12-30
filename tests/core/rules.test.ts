@@ -1,10 +1,10 @@
 import { describe, expect, test } from 'vitest';
 import { applyAll, emptyWorld } from '../../src/core/apply.ts';
 import { sweep } from '../../src/core/decide.ts';
-import { queueOf } from '../../src/core/queue.ts';
+import { placesOf, queueOf } from '../../src/core/queue.ts';
 import { problemsOf } from '../../src/core/settings.ts';
 import type { Command, Settings } from '../../src/core/types.ts';
-import { Bench, docsAgent, note, person, settings, worker } from '../helpers.ts';
+import { Bench, docsAgent, line, note, person, settings, worker } from '../helpers.ts';
 
 const refusal = (b: Bench, command: Command, actor = person('priya')) => {
   const outcome = b.try(command, actor);
@@ -20,6 +20,7 @@ const minutes = (count: number) => count * 60_000;
 
 test('the settings have no problems', () => {
   expect(problemsOf(settings)).toEqual([]);
+  expect(problemsOf(line)).toEqual([]);
 });
 
 test('the settings check finds a gate that nobody can pass', () => {
@@ -67,7 +68,7 @@ describe('claims', () => {
     const old = b.claim(id, docsAgent);
     b.now += minutes(11);
     b.add(sweep(b.world, { settings, now: b.now, newId: '' }, () => null));
-    expect(b.item(id).status).toBe('queued');
+    expect(b.at(id).step.status).toBe('queued');
     expect(refusal(b, { do: 'note', item: id, claim: old, text: 'late' }, docsAgent)).toBe(
       'old_claim',
     );
@@ -96,7 +97,7 @@ describe('claims', () => {
     expect(sweep(b.world, { settings, now: b.now, newId: '' }, () => null)).toEqual([]);
     expect(refusal(b, { do: 'take_back', item: id, reason: 'Away' }, sam)).toBe('not_permitted');
     b.do({ do: 'take_back', item: id, reason: 'Away' }, person('priya'));
-    expect(b.item(id)).toMatchObject({ status: 'queued', holder: null, front: true });
+    expect(b.at(id).step).toMatchObject({ status: 'queued', holder: null, front: true });
   });
 
   test('a team has a limit on work, and a second one on work and waiting together', () => {
@@ -106,8 +107,8 @@ describe('claims', () => {
     b.claim(ids[1]!);
     expect(refusal(b, { do: 'claim', item: ids[2]! })).toBe('limit');
     for (const id of ids.slice(0, 5)) {
-      if (b.item(id).status === 'queued') b.claim(id);
-      const { claim } = b.item(id);
+      if (b.at(id).step.status === 'queued') b.claim(id);
+      const { claim } = b.at(id).step;
       b.do({ do: 'ask', item: id, claim, text: 'Go?', options, recommended: 'a' }, sam2(b, id));
     }
     expect(refusal(b, { do: 'claim', item: ids[5]! })).toBe('limit');
@@ -120,7 +121,7 @@ describe('claims', () => {
   });
 });
 
-const sam2 = (b: Bench, id: string) => b.item(id).holder!;
+const sam2 = (b: Bench, id: string) => b.at(id).step.holder!;
 
 describe('questions', () => {
   test('an answered item goes to the front of the queue of the same team', () => {
@@ -135,7 +136,7 @@ describe('questions', () => {
     const answer: Command = { do: 'answer', item: id, question: `${id}-q1`, choice: 'a', text: '' };
     expect(refusal(b, answer, person('jo'))).toBe('not_permitted');
     b.do(answer, sam);
-    expect(queueOf(b.world, 'product').map((item) => item.id)).toEqual([id, other]);
+    expect(queueOf(b.world, 'product').map((place) => place.item.id)).toEqual([id, other]);
   });
 
   test('a question without an answer also goes to the owner', () => {
@@ -148,7 +149,7 @@ describe('questions', () => {
     );
     b.now += minutes(481);
     b.add(sweep(b.world, { settings, now: b.now, newId: '' }, () => null));
-    const { waiting } = b.item(id);
+    const { waiting } = b.at(id).step;
     expect(waiting?.on === 'question' && waiting.question.to).toEqual(['sam', 'priya']);
     expect(sweep(b.world, { settings, now: b.now, newId: '' }, () => null)).toEqual([]);
   });
@@ -172,7 +173,7 @@ describe('gates', () => {
     b.claim(id, ravi);
     const add = () =>
       b.do(
-        { do: 'add_result', item: id, claim: b.item(id).claim, name: 'launch-note', hash: 'h' },
+        { do: 'add_result', item: id, claim: b.at(id).step.claim, name: 'launch-note', hash: 'h' },
         ravi,
       );
     add();
@@ -181,27 +182,28 @@ describe('gates', () => {
 
   test('a handoff needs the approval', () => {
     const { b, id } = atGate();
-    const { claim } = b.item(id);
+    const { claim } = b.at(id).step;
     expect(refusal(b, { do: 'hand_off', item: id, claim, note }, ravi)).toBe('check_failed');
   });
 
   test('a refused gate gives the item back to the team with the reason', () => {
     const { b, id } = atGate();
-    b.do({ do: 'request_approval', item: id, claim: b.item(id).claim }, ravi);
+    b.do({ do: 'request_approval', item: id, claim: b.at(id).step.claim }, ravi);
     const no = { do: 'decide', item: id, version: 1, approve: false } as const;
     expect(refusal(b, { ...no, reason: ' ' }, person('mara'))).toBe('invalid');
     b.do({ ...no, reason: 'Too long' }, person('mara'));
-    expect(b.item(id)).toMatchObject({ status: 'queued', front: true, approvals: [] });
+    expect(b.at(id).step).toMatchObject({ status: 'queued', front: true });
+    expect(b.item(id).approvals).toEqual([]);
   });
 
   test('a new version needs a new approval', () => {
     const { b, id, add } = atGate();
-    b.do({ do: 'request_approval', item: id, claim: b.item(id).claim }, ravi);
+    b.do({ do: 'request_approval', item: id, claim: b.at(id).step.claim }, ravi);
     const yes: Command = { do: 'decide', item: id, version: 1, approve: true, reason: '' };
     b.do(yes, person('mara'));
     b.claim(id, ravi);
     add();
-    const { claim } = b.item(id);
+    const { claim } = b.at(id).step;
     expect(refusal(b, { do: 'hand_off', item: id, claim, note }, ravi)).toBe('check_failed');
     b.do({ do: 'request_approval', item: id, claim }, ravi);
     expect(refusal(b, yes, person('mara'))).toBe('invalid');
@@ -246,7 +248,11 @@ describe('returns', () => {
       { do: 'send_back', item: id, claim, stage: 'solution', reason: 'Wrong limits' },
       person('lena'),
     );
-    expect(b.item(id)).toMatchObject({ stage: 1, status: 'queued', front: true, approvals: [] });
+    expect(b.at(id)).toMatchObject({
+      stage: { id: 'solution' },
+      step: { status: 'queued', front: true },
+    });
+    expect(b.item(id).approvals).toEqual([]);
   });
 
   test('the third return asks the owner', () => {
@@ -257,7 +263,7 @@ describe('returns', () => {
       const claim = b.claim(id);
       b.do({ do: 'send_back', item: id, claim, stage: 'intake', reason: 'No list' }, sam);
     }
-    const { waiting } = b.item(id);
+    const { waiting } = b.at(id).step;
     expect(waiting?.on === 'question' && waiting.question.to).toEqual(['priya']);
   });
 
@@ -266,65 +272,281 @@ describe('returns', () => {
     const id = b.create();
     for (let i = 0; i < 6; i++) b.step(id);
     b.do({ do: 'return_result', item: id, stage: 'plan', reason: 'No dates' }, person('priya'));
-    expect(b.item(id)).toMatchObject({ stage: 4, status: 'queued' });
+    expect(b.item(id).status).toBe('open');
+    expect(b.at(id)).toMatchObject({ stage: { id: 'plan' }, step: { status: 'queued' } });
+    // The stage after it runs again too, with a new approval.
+    expect(b.at(id, 'outreach').step.status).toBe('not_started');
+    expect(b.item(id).approvals.map((one) => one.result)).toEqual(['launch-note']);
   });
 });
 
-describe('side requests', () => {
-  const withChild = () => {
+describe('subtasks', () => {
+  const ask = { do: 'subtask', team: 'docs', title: 'Formats?', outcome: 'A list' } as const;
+  const withSubtask = (wait: boolean) => {
     const b = new Bench();
     const id = b.create();
     const claim = b.claim(id);
-    b.do(
-      { do: 'side_request', item: id, claim, team: 'docs', title: 'Formats?', outcome: 'A list' },
-      person('priya'),
-    );
-    return { b, id, child: b.item(id).sideRequests[0]! };
+    b.do({ ...ask, item: id, claim, wait }, person('priya'));
+    return { b, id, claim };
   };
 
-  test('the parent continues when the side request is accepted', () => {
-    const { b, id, child } = withChild();
-    b.step(child);
-    b.do({ do: 'accept', item: child, confirmed: [] }, person('priya'));
-    expect(b.item(id)).toMatchObject({ status: 'queued', front: true, waiting: null });
+  test('the work on the stage continues while a subtask is open, but the handoff waits', () => {
+    const { b, id, claim } = withSubtask(false);
+    expect(b.at(id, 'intake').step.status).toBe('in_work');
+    expect(b.at(id, 'sub-1')).toMatchObject({
+      stage: { team: 'docs' },
+      step: { status: 'queued' },
+    });
+    b.do({ do: 'add_result', item: id, claim, name: 'scope', hash: 'h' }, person('priya'));
+    expect(refusal(b, { do: 'hand_off', item: id, claim, note })).toBe('check_failed');
+    b.step(id, 'sub-1');
+    expect(b.log.findLast((event) => event.kind === 'subtask_ended')?.text).toContain('Done.');
+    b.do({ do: 'hand_off', item: id, claim, note }, person('priya'));
+    expect(b.at(id, 'solution').step.status).toBe('queued');
   });
 
-  test('the parent also continues when the side request is declined', () => {
-    const { b, id, child } = withChild();
-    b.do({ do: 'decline', item: child, reason: 'Not ours' }, person('priya'));
-    expect(b.item(id).status).toBe('queued');
-    expect(b.log.findLast((event) => event.kind === 'side_ended')?.text).toContain('Not ours');
+  test('a stage that waits for its subtask continues when the subtask is done', () => {
+    const { b, id, claim } = withSubtask(true);
+    expect(b.at(id, 'intake').step).toMatchObject({ status: 'waiting', holder: null });
+    expect(refusal(b, { do: 'note', item: id, claim, text: 'late' })).toBe('old_claim');
+    b.step(id, 'sub-1');
+    expect(b.at(id, 'intake').step).toMatchObject({ status: 'queued', front: true, waiting: null });
   });
 
-  test('a cancelled parent ends its side request', () => {
-    const { b, id, child } = withChild();
+  test('the stage also continues when the subtask is dropped', () => {
+    const { b, id } = withSubtask(true);
+    const drop: Command = { do: 'drop_subtask', item: id, stage: 'sub-1', reason: 'Not ours' };
+    expect(refusal(b, drop, person('ines'))).toBe('not_permitted');
+    b.do(drop, person('priya'));
+    expect(b.at(id, 'intake').step.status).toBe('queued');
+    expect(b.at(id, 'sub-1').step.status).toBe('dropped');
+    expect(b.log.findLast((event) => event.kind === 'subtask_ended')?.text).toContain('Not ours');
+    expect(refusal(b, drop)).toBe('wrong_state');
+  });
+
+  test('an agent always waits for its subtask, and asks another team', () => {
+    const b = new Bench();
+    const id = b.create();
+    b.to(id, 'documentation');
+    const claim = b.claim(id, docsAgent);
+    const more = { ...ask, item: id, claim, wait: false };
+    expect(refusal(b, more, docsAgent)).toBe('invalid');
+    b.do({ ...more, team: 'architecture' }, docsAgent);
+    expect(b.at(id, 'documentation').step.status).toBe('waiting');
+  });
+
+  test('a cancelled item ends its subtasks', () => {
+    const { b, id } = withSubtask(false);
+    const claim = b.claim(id, undefined, 'sub-1');
     b.do({ do: 'cancel', item: id, reason: 'No need' }, person('priya'));
-    expect(b.item(child).status).toBe('cancelled');
     expect(b.item(id).status).toBe('cancelled');
+    expect(b.item(id).steps.every((step) => step.holder === null)).toBe(true);
+    expect(refusal(b, { do: 'hand_off', item: id, claim, note }, person('ines'))).toBe(
+      'wrong_state',
+    );
   });
 
-  test('a side request has no side request', () => {
-    const { b, child } = withChild();
-    const claim = b.claim(child);
-    const more = { do: 'side_request', team: 'success', title: 'x', outcome: 'y' } as const;
-    expect(refusal(b, { ...more, item: child, claim }, person('ines'))).toBe('limit');
+  test('a subtask has no subtask and sends nothing back', () => {
+    const { b, id } = withSubtask(false);
+    const claim = b.claim(id, undefined, 'sub-1');
+    expect(refusal(b, { ...ask, item: id, claim, wait: false }, person('ines'))).toBe('limit');
+    const back: Command = { do: 'send_back', item: id, claim, stage: 'intake', reason: 'x' };
+    expect(refusal(b, back, person('ines'))).toBe('invalid');
+  });
+
+  test('an item has a limit of subtasks for its life', () => {
+    const { b, id, claim } = withSubtask(false);
+    const { subtasks } = line.company.limits;
+    for (let i = 1; i < subtasks; i++)
+      b.do({ ...ask, item: id, claim, wait: false }, person('priya'));
+    expect(refusal(b, { ...ask, item: id, claim, wait: false })).toBe('limit');
+  });
+
+  test('when a stage starts again, the subtasks of it and of the stages after it go away', () => {
+    const b = new Bench();
+    const id = b.create();
+    b.to(id, 'solution');
+    const claim = b.claim(id);
+    b.do({ ...ask, item: id, claim, wait: false }, sam);
+    const inSubtask = b.claim(id, undefined, 'sub-1');
+    b.do({ do: 'send_back', item: id, claim, stage: 'intake', reason: 'No list' }, sam);
+    expect(placesOf(b.item(id)).map((place) => place.stage.id)).not.toContain('sub-1');
+    expect(refusal(b, { do: 'hand_off', item: id, claim: inSubtask, note }, person('ines'))).toBe(
+      'old_claim',
+    );
+    expect(applyAll(emptyWorld(), b.log)).toEqual(b.world);
   });
 });
 
-test('a side request passes the second limit of the other team', () => {
-  const teams = settings.company.teams.map((team) => ({ ...team, inWork: 1, open: 1 }));
-  const b = new Bench({ ...settings, company: { ...settings.company, teams } });
+test('a subtask passes the second limit of the other team', () => {
+  const teams = line.company.teams.map((team) => ({ ...team, inWork: 1, open: 1 }));
+  const b = new Bench({ ...line, company: { ...line.company, teams } });
   const far = b.create('1');
   b.step(far);
   const near = b.create('2');
   const claim = b.claim(near);
   b.do({ do: 'ask', item: near, claim, text: 'Go?', options, recommended: 'a' }, person('priya'));
-  // Product has one waiting item, so it takes no new work. A held side request could wait for good.
+  // Product has one waiting step, so it takes no new work. A held subtask could wait for good.
   const other = b.create('3');
-  const more = { do: 'side_request', team: 'product', title: 'x', outcome: 'y' } as const;
+  const more = { do: 'subtask', team: 'product', title: 'x', outcome: 'y', wait: true } as const;
   b.do({ ...more, item: far, claim: b.claim(far) }, sam);
   expect(refusal(b, { do: 'claim', item: other })).toBe('not_next');
-  b.claim(b.item(far).sideRequests[0]!);
+  b.claim(far, undefined, 'sub-1');
+});
+
+describe('work at the same time', () => {
+  const split = () => {
+    const b = new Bench(settings);
+    const id = b.create();
+    b.to(id, 'documentation');
+    return { b, id };
+  };
+  const status = (b: Bench, id: string) =>
+    Object.fromEntries(placesOf(b.item(id)).map(({ stage, step }) => [stage.id, step.status]));
+
+  test('two teams work on one item after the stage that both wait for', () => {
+    const { b, id } = split();
+    expect(status(b, id)).toMatchObject({ documentation: 'queued', plan: 'queued' });
+    const docs = b.claim(id, undefined, 'documentation');
+    const plan = b.claim(id, undefined, 'plan');
+    expect(docs).not.toBe(plan);
+    expect(status(b, id)).toMatchObject({ documentation: 'in_work', plan: 'in_work' });
+    // Each holder writes only the result of its own stage.
+    const wrong: Command = { do: 'add_result', item: id, claim: plan, name: 'doc-page', hash: 'h' };
+    expect(refusal(b, wrong, worker.success)).toBe('invalid');
+    expect(refusal(b, { ...wrong, claim: docs }, worker.success)).toBe('not_permitted');
+    b.do({ ...wrong, claim: docs }, worker.docs!);
+  });
+
+  test('a stage that waits for two stages starts after both are done', () => {
+    const { b, id } = split();
+    b.step(id, 'plan');
+    b.step(id, 'documentation');
+    expect(status(b, id)).toMatchObject({ launch: 'queued', outreach: 'not_started' });
+    b.step(id, 'launch');
+    expect(status(b, id).outreach).toBe('queued');
+    b.step(id, 'outreach');
+    expect(b.item(id).status).toBe('ready');
+    expect(applyAll(emptyWorld(), b.log)).toEqual(b.world);
+  });
+
+  test('the item is not ready while one path is still open', () => {
+    const { b, id } = split();
+    b.step(id, 'documentation');
+    b.step(id, 'launch');
+    expect(status(b, id)).toMatchObject({
+      launch: 'done',
+      plan: 'queued',
+      outreach: 'not_started',
+    });
+    expect(b.item(id).status).toBe('open');
+  });
+
+  test('a send-back starts again only what follows the named stage', () => {
+    const { b, id } = split();
+    const plan = b.claim(id, undefined, 'plan');
+    b.step(id, 'documentation');
+    const launch = b.claim(id, undefined, 'launch');
+    const back = { do: 'send_back', item: id, claim: launch, reason: 'No limits' } as const;
+    // The customer plan is on another path, so the launch team cannot send the item there.
+    expect(refusal(b, { ...back, stage: 'plan' }, ravi)).toBe('invalid');
+    b.do({ ...back, stage: 'documentation' }, ravi);
+    expect(status(b, id)).toMatchObject({
+      documentation: 'queued',
+      launch: 'not_started',
+      plan: 'in_work',
+    });
+    b.do({ do: 'note', item: id, claim: plan, text: 'Still at work' }, worker.success!);
+  });
+
+  test('a send-back to the stage before the split ends the claims on all paths', () => {
+    const { b, id } = split();
+    const plan = b.claim(id, undefined, 'plan');
+    const docs = b.claim(id, undefined, 'documentation');
+    const back = {
+      do: 'send_back',
+      item: id,
+      claim: docs,
+      stage: 'solution',
+      reason: 'x',
+    } as const;
+    b.do(back, worker.docs!);
+    expect(status(b, id)).toMatchObject({
+      solution: 'queued',
+      documentation: 'not_started',
+      plan: 'not_started',
+    });
+    expect(refusal(b, { do: 'hand_off', item: id, claim: plan, note }, worker.success)).toBe(
+      'old_claim',
+    );
+    b.finish(id);
+    expect(b.item(id).status).toBe('ready');
+  });
+
+  test('a path can end without a stage that waits for it', () => {
+    const [route] = settings.routes;
+    const survey = { id: 'survey', name: 'Survey', team: 'product', after: ['intake'] };
+    const stages = [...route!.stages, { ...survey, needs: ['scope'], makes: ['survey'] }];
+    const b = new Bench({ ...settings, routes: [{ ...route!, stages }] });
+    expect(problemsOf(b.settings)).toEqual([]);
+    const id = b.create();
+    b.step(id, 'intake');
+    expect(status(b, id)).toMatchObject({ solution: 'queued', survey: 'queued' });
+    for (const stage of ['solution', 'documentation', 'plan', 'launch', 'outreach']) {
+      b.step(id, stage);
+    }
+    expect(b.item(id).status).toBe('open');
+    b.step(id, 'survey');
+    expect(b.item(id).status).toBe('ready');
+  });
+
+  test('the settings check finds a stage that cannot start or that needs a result of another path', () => {
+    const [route] = settings.routes;
+    const change = (id: string, part: object) => ({
+      ...settings,
+      routes: [
+        {
+          ...route!,
+          stages: route!.stages.map((stage) => (stage.id === id ? { ...stage, ...part } : stage)),
+        },
+      ],
+    });
+    expect(problemsOf(change('solution', { after: ['launch'] }))[0]).toContain(
+      'not a stage before',
+    );
+    expect(problemsOf(change('plan', { needs: ['doc-page'] }))[0]).toContain('doc-page');
+    expect(problemsOf(change('plan', { makes: ['doc-page'] })).join()).toContain('same result');
+  });
+
+  test('the owner takes a stage off the route, and the stages after it wait for the stages before it', () => {
+    const [route] = settings.routes;
+    const review = { id: 'review', name: 'Review', team: 'product', after: ['documentation'] };
+    const stages = route!.stages.flatMap((stage) =>
+      stage.id === 'launch'
+        ? [
+            { ...review, needs: ['doc-page'], makes: ['review'] },
+            { ...stage, after: ['review'] },
+          ]
+        : [stage],
+    );
+    const b = new Bench({ ...settings, routes: [{ ...route!, stages }] });
+    expect(problemsOf(b.settings)).toEqual([]);
+    const id = b.create();
+    b.step(id, 'intake');
+    const rest = ['documentation', 'plan', 'launch', 'outreach'];
+    b.do({ do: 'reroute', item: id, stages: rest, reason: 'No review' }, person('priya'));
+    expect(b.at(id, 'launch').stage.after).toEqual(['documentation']);
+    // A later stage needs the result of the customer plan, so that stage stays.
+    const noPlan = rest.filter((stage) => stage !== 'plan');
+    expect(refusal(b, { do: 'reroute', item: id, stages: noPlan, reason: 'x' })).toBe('invalid');
+    // The stage that is in its queue started, so it is not in the list.
+    expect(
+      refusal(b, { do: 'reroute', item: id, stages: ['solution', ...rest], reason: 'x' }),
+    ).toBe('invalid');
+    b.finish(id);
+    expect(b.item(id).status).toBe('ready');
+    expect(applyAll(emptyWorld(), b.log)).toEqual(b.world);
+  });
 });
 
 describe('order and stop', () => {
@@ -332,12 +554,12 @@ describe('order and stop', () => {
     const b = new Bench();
     const [one, two, three] = ['1', '2', '3'].map((title) => b.create(title));
     b.do({ do: 'expedite', item: three!, on: true }, person('priya'));
-    expect(queueOf(b.world, 'product')[0]?.id).toBe(three);
+    expect(queueOf(b.world, 'product')[0]?.item.id).toBe(three);
     expect(refusal(b, { do: 'expedite', item: two!, on: true })).toBe('limit');
     const items = [two!, one!, three!];
     expect(refusal(b, { do: 'reorder', team: 'product', items }, sam)).toBe('not_permitted');
     b.do({ do: 'reorder', team: 'product', items }, person('priya'));
-    expect(queueOf(b.world, 'product').map((item) => item.id)).toEqual(items);
+    expect(queueOf(b.world, 'product').map((place) => place.item.id)).toEqual(items);
   });
 
   test('a long next queue holds new starts and not returned work', () => {
@@ -380,6 +602,7 @@ describe('agents', () => {
     { do: 'reorder', team: 'docs', items: [] },
     { do: 'expedite', item: 'W-1', on: true },
     { do: 'take_back', item: 'W-1', reason: 'x' },
+    { do: 'drop_subtask', item: 'W-1', stage: 'sub-1', reason: 'x' },
     { do: 'cancel', item: 'W-1', reason: 'x' },
     { do: 'decline', item: 'W-1', reason: 'x' },
     { do: 'stop', team: null, reason: 'x' },

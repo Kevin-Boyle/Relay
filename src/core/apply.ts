@@ -1,4 +1,5 @@
-import type { Item, ItemId, LogEvent, TeamId } from './types.ts';
+import { downstream } from './queue.ts';
+import type { Item, ItemId, LogEvent, Step, TeamId } from './types.ts';
 
 /** The state of all items. It is what the entries of the log add up to, and nothing more. */
 export interface World {
@@ -33,9 +34,29 @@ export function applyTo(world: World, event: LogEvent): void {
   world.items.set(event.item, applyToItem(item, event));
 }
 
-const stageTeam = (item: Item): TeamId => item.stages[item.stage]!.team;
+export function newStep(stage: string, at: number): Step {
+  return {
+    stage,
+    status: 'not_started',
+    holder: null,
+    claim: 0,
+    claimedAt: null,
+    waiting: null,
+    front: false,
+    order: null,
+    expedite: false,
+    queuedAt: at,
+    note: null,
+  };
+}
 
 const noHolder = { holder: null, claimedAt: null } as const;
+
+/** Changes the step of the entry. An entry without a stage changes no step. */
+function onStep(item: Item, event: LogEvent, change: (step: Step) => Step): Item {
+  const steps = item.steps.map((step) => (step.stage === event.stage ? change(step) : step));
+  return { ...item, steps };
+}
 
 function applyToItem(item: Item, event: LogEvent): Item {
   const { data, at } = event;
@@ -47,92 +68,142 @@ function applyToItem(item: Item, event: LogEvent): Item {
       return { ...item, ...change };
     }
     case 'queued':
-      return {
-        ...item,
+      return onStep({ ...item, status: 'open', readyAt: null }, event, (step) => ({
+        ...step,
         ...noHolder,
         status: 'queued',
-        stage: data.stage!,
         front: data.front!,
-        // The lead of one team sets expedite for that team only.
-        expedite: item.expedite && item.stages[data.stage!]!.team === stageTeam(item),
         order: null,
-        readyAt: null,
         queuedAt: at,
         waiting: null,
-      };
+      }));
     case 'claimed':
-      return {
-        ...item,
+      return onStep({ ...item, claims: item.claims + 1 }, event, (step) => ({
+        ...step,
         status: 'in_work',
         holder: event.actor,
         claim: event.claim!,
         claimedAt: at,
         front: false,
         order: null,
-        steps: item.steps + 1,
-      };
+      }));
     case 'released':
-      return { ...item, ...noHolder };
+      return onStep(item, event, (step) => ({ ...step, ...noHolder }));
     case 'result_added':
       return { ...item, results: [...item.results, data.result!] };
     case 'question_asked':
     case 'approval_asked':
-      return {
-        ...item,
+      return onStep({ ...item, claimsAsked: data.claims ?? item.claimsAsked }, event, (step) => ({
+        ...step,
         ...noHolder,
         status: 'waiting',
         waiting: data.waiting!,
-        stepsAsked: data.steps ?? item.stepsAsked,
-      };
-    case 'question_forwarded': {
-      if (item.waiting?.on !== 'question') return item;
-      const question = item.waiting.question;
-      return {
-        ...item,
-        waiting: { ...item.waiting, question: { ...question, to: [...question.to, data.to!] } },
-      };
-    }
+      }));
+    case 'question_forwarded':
+      return onStep(item, event, (step) => {
+        if (step.waiting?.on !== 'question') return step;
+        const question = step.waiting.question;
+        const waiting = {
+          ...step.waiting,
+          question: { ...question, to: [...question.to, data.to!] },
+        };
+        return { ...step, waiting };
+      });
     case 'answered':
     case 'refused':
-    case 'side_ended':
-      return { ...item, waiting: null };
-    case 'approved':
-      return { ...item, waiting: null, approvals: [...item.approvals, data.approval!] };
+      return onStep(item, event, (step) => ({ ...step, waiting: null }));
+    case 'approved': {
+      const approvals = [...item.approvals, data.approval!];
+      return onStep({ ...item, approvals }, event, (step) => ({ ...step, waiting: null }));
+    }
     case 'handed_off':
-      return { ...item, ...noHolder, note: data.note! };
+      return onStep(item, event, (step) => ({
+        ...step,
+        ...noHolder,
+        status: 'done',
+        expedite: false,
+        note: data.note!,
+      }));
     case 'sent_back':
     case 'returned': {
-      // The stages from there on run again, so their approvals do not count any more.
-      const again = new Set(item.stages.slice(data.stage!).map((stage) => stage.gate?.result));
+      // All that follows the target runs again. Its approvals do not count any more, and the subtasks
+      // of those stages go away, because the work that asked for them starts again.
+      const again = downstream(item.stages, data.target!);
+      const keep = (id: string) =>
+        !again.has(id) || item.stages.find((stage) => stage.id === id)!.parent === undefined;
+      const gates = new Set(
+        item.stages
+          .filter((stage) => stage.id === data.target || again.has(stage.id))
+          .map((stage) => stage.gate?.result),
+      );
       return {
         ...item,
-        ...noHolder,
-        stage: data.stage!,
-        expedite: item.expedite && item.stages[data.stage!]!.team === stageTeam(item),
-        approvals: item.approvals.filter((approval) => !again.has(approval.result)),
+        status: 'open',
+        readyAt: null,
+        stages: item.stages.filter((stage) => keep(stage.id)),
+        steps: item.steps
+          .filter((step) => keep(step.stage))
+          .map((step) => (again.has(step.stage) ? newStep(step.stage, at) : step)),
+        approvals: item.approvals.filter((approval) => !gates.has(approval.result)),
         sendBacks: item.sendBacks + 1,
       };
     }
-    case 'side_request':
-      return {
+    case 'subtask_added': {
+      const made = { ...newStep(data.subtask!.id, at), status: 'queued' as const };
+      const next = {
         ...item,
+        stages: [...item.stages, data.subtask!],
+        steps: [...item.steps, made],
+        subtasks: item.subtasks + 1,
+      };
+      if (!data.waiting) return next;
+      return onStep(next, event, (step) => ({
+        ...step,
         ...noHolder,
         status: 'waiting',
         waiting: data.waiting!,
-        sideRequests: [...item.sideRequests, data.child!],
+      }));
+    }
+    case 'subtask_ended':
+      // The entry is on the stage that asked. `target` names the subtask.
+      return {
+        ...item,
+        steps: item.steps.map((step) => {
+          if (step.stage === data.target && data.dropped) {
+            return { ...step, ...noHolder, status: 'dropped', waiting: null };
+          }
+          const waits = step.waiting?.on === 'subtask' && step.waiting.stage === data.target;
+          return step.stage === event.stage && waits ? { ...step, waiting: null } : step;
+        }),
       };
     case 'rerouted':
-      return { ...item, stages: data.stages! };
+      return {
+        ...item,
+        stages: data.stages!,
+        steps: data.stages!.map(
+          (stage) => item.steps.find((step) => step.stage === stage.id) ?? newStep(stage.id, at),
+        ),
+      };
     case 'reordered':
-      return { ...item, front: false, order: data.order! };
+      return onStep(item, event, (step) => ({ ...step, front: false, order: data.order! }));
     case 'expedited':
-      return { ...item, expedite: data.on! };
+      return onStep(item, event, (step) => ({ ...step, expedite: data.on! }));
     case 'completed':
-      return { ...item, ...noHolder, status: 'ready', readyAt: at };
+      return { ...item, status: 'ready', readyAt: at };
     case 'accepted':
     case 'cancelled':
     case 'declined':
-      return { ...item, ...noHolder, status: event.kind, waiting: null, endedAt: at };
+      return {
+        ...item,
+        status: event.kind,
+        endedAt: at,
+        // The item is over, so no step is open, and nobody holds one.
+        steps: item.steps.map((step) =>
+          step.status === 'done' || step.status === 'dropped'
+            ? step
+            : { ...step, ...noHolder, waiting: null, status: 'dropped' as const },
+        ),
+      };
     default:
       return item;
   }

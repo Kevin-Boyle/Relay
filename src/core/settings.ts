@@ -1,3 +1,4 @@
+import { upstream, withAfter } from './queue.ts';
 import type { Settings } from './types.ts';
 
 /** Finds mistakes in the settings that would leave an item without a way to its end. */
@@ -43,15 +44,28 @@ export function problemsOf({ company, routes }: Settings): string[] {
       route.stages.map((one) => one.id),
       route.type,
     );
-    const made = new Set<string>();
-    for (const stage of route.stages) {
+    const stages = withAfter(route.stages);
+    const made = new Set(stages.flatMap((stage) => stage.makes));
+    stages.forEach((stage, index) => {
       const where = `${route.type}, ${stage.id}`;
       team(stage.team, where);
-      for (const name of stage.needs) {
-        if (!made.has(name)) problems.push(`${where}: no earlier stage makes "${name}"`);
+      // A stage waits only for stages before it in the list, so no stage can wait for itself.
+      const earlier = new Set(stages.slice(0, index).map((one) => one.id));
+      for (const id of stage.after ?? []) {
+        if (!earlier.has(id)) problems.push(`${where}: "${id}" is not a stage before it`);
       }
-      for (const name of stage.makes) made.add(name);
-      if (!stage.gate) continue;
+      if (stage.parent !== undefined) problems.push(`${where}: a route has no subtasks`);
+      const before = upstream(stages, stage.id);
+      const there = new Set(stages.filter((one) => before.has(one.id)).flatMap((one) => one.makes));
+      for (const name of stage.needs) {
+        if (!there.has(name)) problems.push(`${where}: no stage before it makes "${name}"`);
+      }
+      // Two stages that run at the same time must not write the same result.
+      const twice = stages.find(
+        (one, other) => other < index && one.makes.some((name) => stage.makes.includes(name)),
+      );
+      if (twice) problems.push(`${where}: ${twice.id} makes the same result`);
+      if (!stage.gate) return;
       const { approver, result } = stage.gate;
       person(approver, where);
       if (!stage.makes.includes(result)) problems.push(`${where}: it does not make "${result}"`);
@@ -60,7 +74,7 @@ export function problemsOf({ company, routes }: Settings): string[] {
         (one) => one.team === stage.team && one.id !== approver,
       );
       if (others.length === 0) problems.push(`${where}: nobody but the approver can do the work`);
-    }
+    });
     once(
       route.doneChecks.map((one) => one.id),
       `${route.type}, done checks`,

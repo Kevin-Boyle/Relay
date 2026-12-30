@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { applyAll, emptyWorld, type World } from '../core/apply.ts';
 import { decide, sweep } from '../core/decide.ts';
-import { ended } from '../core/queue.ts';
+import { ended, heldPlace } from '../core/queue.ts';
 import type { Actor, Command, Item, ItemId, LogEvent, Refusal, Settings } from '../core/types.ts';
 import { SCHEMA } from './schema.ts';
 
@@ -164,11 +164,11 @@ export class Store {
   sweep(): number {
     const count = this.write(() => {
       const world = this.load(null);
-      const report = this.db.prepare('select at from reports where item = ? and claim = ?');
+      const report = this.db.prepare('select at from step_reports where item = ? and claim = ?');
       const events = sweep(
         world,
         { settings: this.settings, now: this.clock(), newId: '' },
-        (item) => (report.get(item.id, item.claim) as { at: number } | undefined)?.at ?? null,
+        (item, claim) => (report.get(item.id, claim) as { at: number } | undefined)?.at ?? null,
       );
       if (events.length > 0) this.save(world, events, null);
       return events.length;
@@ -181,12 +181,10 @@ export class Store {
   report(id: ItemId, claim: number, actor: Actor): boolean {
     return this.write(() => {
       const item = this.item(id);
-      const holds =
-        item?.claim === claim && item.holder?.kind === actor.kind && item.holder.id === actor.id;
-      if (!holds) return false;
+      if (!item || !heldPlace(item, claim, actor)) return false;
       this.db
         .prepare(
-          'insert into reports values (?, ?, ?) on conflict (item) do update set claim = excluded.claim, at = excluded.at',
+          'insert into step_reports values (?, ?, ?) on conflict (item, claim) do update set at = excluded.at',
         )
         .run(id, claim, this.clock());
       return true;
@@ -306,7 +304,6 @@ export class Store {
       if (item) world.items.set(id, item);
     };
     add(also);
-    for (const item of [...world.items.values()]) for (const id of item.sideRequests) add(id);
     for (const { scope } of this.db.prepare('select scope from stopped').all() as {
       scope: string;
     }[]) {

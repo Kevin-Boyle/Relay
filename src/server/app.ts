@@ -5,7 +5,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
-import { isStopped, nextFor, stageOf } from '../core/queue.ts';
+import { heldPlace, isStopped, nextFor, type Place, placesOf } from '../core/queue.ts';
 import type { Actor, RefusalCode } from '../core/types.ts';
 import type { Key, Store } from '../store/store.ts';
 import { orderShape } from './orders.ts';
@@ -217,20 +217,22 @@ export function makeApp(store: Store, options: AppOptions): Hono<Env> {
     if (!agent) return c.json(refusal('not_permitted', 'This is for an agent only.'), 403);
     const { world } = store.snapshot(0);
     const next = nextFor(world, store.settings, agent.team);
-    const held = [...world.items.values()].filter(
-      (item) => item.holder?.kind === 'agent' && item.holder.id === agent.id,
-    );
-    return c.json({ next: 'item' in next ? next.item : null, held });
+    const held = [...world.items.values()]
+      .flatMap(placesOf)
+      .filter(({ step }) => step.holder?.kind === 'agent' && step.holder.id === agent.id)
+      .map(workOf);
+    return c.json({ next: 'place' in next ? workOf(next.place) : null, held });
   });
+
+  const workOf = ({ item, stage, step }: Place) => ({ item, stage: stage.id, claim: step.claim });
 
   const claimShape = z.object({ claim: z.number().int() });
   const holds = (id: string, claim: number, key: Key) => {
     const item = store.item(id);
     return (
       key.kind === 'agent' &&
-      item?.claim === claim &&
-      item.holder?.kind === 'agent' &&
-      item.holder.id === key.agent
+      item !== undefined &&
+      heldPlace(item, claim, { kind: 'agent', id: key.agent }) !== undefined
     );
   };
   const ended = (c: Context<Env>) =>
@@ -253,9 +255,11 @@ export function makeApp(store: Store, options: AppOptions): Hono<Env> {
     const id = c.req.param('id');
     const body = claimShape.safeParse(await json(c));
     if (!body.success || key.kind !== 'agent') return ended(c);
-    if (!store.report(id, body.data.claim, { kind: 'agent', id: key.agent })) return ended(c);
+    const agent = { kind: 'agent', id: key.agent } as const;
+    if (!store.report(id, body.data.claim, agent)) return ended(c);
     const { world } = store.snapshot(0);
-    return c.json({ ok: true, stopped: isStopped(world, stageOf(store.item(id)!).team) });
+    const place = heldPlace(store.item(id)!, body.data.claim, agent);
+    return c.json({ ok: true, stopped: !place || isStopped(world, place.stage.team) });
   });
 
   app.post('/api/log/:n/blank', async (c) => {

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { checkPasses } from '../core/decide.ts';
-import { stageOf } from '../core/queue.ts';
-import type { Item } from '../core/types.ts';
+import type { Place } from '../core/queue.ts';
+import type { Item, Waiting } from '../core/types.ts';
 import {
   Choice,
   Field,
@@ -14,9 +14,9 @@ import {
   useSettings,
 } from './parts.tsx';
 import { getResult } from './state.ts';
-import { actorName, personName, resultName, teamName, waited } from './words.ts';
+import { actorName, owedOf, personName, resultName, teamName, waited } from './words.ts';
 
-/** The one thing that a person must decide about an item. The list and the item page both show it. */
+/** What people must decide about an item. The list and the item page both show it. */
 export function Ask({ item, now, link }: { item: Item; now: number; link?: boolean }) {
   const name = link && (
     <p className="soft small">
@@ -24,29 +24,35 @@ export function Ask({ item, now, link }: { item: Item; now: number; link?: boole
     </p>
   );
   if (item.status === 'ready') return <Acceptance item={item} now={now} name={name} />;
-  if (item.waiting?.on === 'question') {
-    return <QuestionAsk key={item.waiting.question.id} item={item} now={now} name={name} />;
-  }
-  if (item.waiting?.on === 'approval') {
-    return <ApprovalAsk key={item.waiting.version} item={item} now={now} name={name} />;
-  }
-  return null;
+  // Stages at the same time can each wait for a person. Each one gets its own card.
+  return owedOf(item).map(({ place }) => {
+    const waiting = place?.step.waiting;
+    if (waiting?.on === 'question') {
+      return <QuestionAsk key={waiting.question.id} place={place!} now={now} name={name} />;
+    }
+    if (waiting?.on === 'approval') {
+      const key = `${waiting.result} ${waiting.version}`;
+      return <ApprovalAsk key={key} place={place!} now={now} name={name} />;
+    }
+    return null;
+  });
 }
 
 interface Props {
-  item: Item;
+  place: Place;
   now: number;
   name: React.ReactNode;
 }
 
-function QuestionAsk({ item, now, name }: Props) {
+function QuestionAsk({ place, now, name }: Props) {
   const settings = useSettings();
   const { busy, error, send } = useSend();
-  const waiting = item.waiting as Extract<Item['waiting'], { on: 'question' }>;
+  const { item, stage } = place;
+  const waiting = place.step.waiting as Extract<Waiting, { on: 'question' }>;
   const { question } = waiting;
   const [own, setOwn] = useDraft(`answer ${question.id}`);
   const as = question.to[0]!;
-  const back = `${item.id} is back in the queue of ${teamName(settings, stageOf(item).team)}.`;
+  const back = `${item.id} is back in the queue of ${teamName(settings, stage.team)}.`;
   const answer = async (choice: string | null, label: string) => {
     const sent = await send(
       { do: 'answer', item: item.id, question: question.id, choice, text: own },
@@ -123,19 +129,20 @@ export function useResult(item: string, name: string, version: number | undefine
   return text;
 }
 
-function ApprovalAsk({ item, now, name }: Props) {
+function ApprovalAsk({ place, now, name }: Props) {
   const settings = useSettings();
   const { busy, error, send } = useSend();
   const [refusing, setRefusing] = useState(false);
-  const waiting = item.waiting as Extract<Item['waiting'], { on: 'approval' }>;
+  const { item, stage } = place;
+  const waiting = place.step.waiting as Extract<Waiting, { on: 'approval' }>;
   const { version, approver } = waiting;
   const text = useResult(item.id, waiting.result, version);
   const what = resultName(waiting.result);
   const by = item.results.find((one) => one.name === waiting.result && one.version === version)!.by;
-  const team = teamName(settings, stageOf(item).team);
+  const team = teamName(settings, stage.team);
   const decide = (approve: boolean, reason: string) =>
     send(
-      { do: 'decide', item: item.id, version, approve, reason },
+      { do: 'decide', item: item.id, result: waiting.result, version, approve, reason },
       approver,
       approve
         ? `Version ${version} is approved. ${team} can hand it off.`
@@ -181,12 +188,13 @@ function ApprovalAsk({ item, now, name }: Props) {
   );
 }
 
-function Acceptance({ item, now, name }: Props) {
+function Acceptance({ item, now, name }: { item: Item; now: number; name: React.ReactNode }) {
   const settings = useSettings();
   const { busy, error, send } = useSend();
   const [confirmed, setConfirmed] = useState<string[]>([]);
   const [returning, setReturning] = useState(false);
-  const [stage, setStage] = useState(item.stages.at(-1)!.id);
+  const stages = item.stages.filter((one) => one.parent === undefined);
+  const [stage, setStage] = useState(stages.at(-1)!.id);
   const as = item.accepter;
   return (
     <article className="card stack" aria-label="Acceptance">
@@ -258,7 +266,7 @@ function Acceptance({ item, now, name }: Props) {
             label="To which stage?"
             value={stage}
             onText={setStage}
-            options={item.stages.map((one) => ({
+            options={stages.map((one) => ({
               id: one.id,
               name: `${one.name}, ${teamName(settings, one.team)}`,
             }))}

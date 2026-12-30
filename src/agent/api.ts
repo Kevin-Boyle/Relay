@@ -2,6 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { Item } from '../core/types.ts';
 import type { Entry, Order } from '../store/store.ts';
 
+/** One step that an agent can claim or holds. */
+export interface Work {
+  item: Item;
+  stage: string;
+  claim: number;
+}
+
 export type Reply = { ok: true } | { ok: false; code: string; text: string };
 
 /** The part of the web service that the dispatcher uses. The key is the key of one agent. */
@@ -36,7 +43,7 @@ export class Api {
     return answer;
   }
 
-  next = () => this.read('/api/next') as Promise<{ next: Item | null; held: Item[] }>;
+  next = () => this.read('/api/next') as Promise<{ next: Work | null; held: Work[] }>;
   item = async (id: string) => ((await this.read(`/api/items/${id}`)) as { item: Item }).item;
   log = async (id: string) =>
     ((await this.read(`/api/items/${id}/log`)) as { entries: Entry[] }).entries;
