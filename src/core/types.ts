@@ -32,7 +32,8 @@ export interface Limits {
   questionToOwnerMinutes: number;
   sendBacksToOwner: number;
   stepsToOwner: number;
-  openSideRequests: number;
+  /** The most subtasks that one item can get in its life. An agent thus cannot ask without an end. */
+  subtasks: number;
   holdWhenNextQueueHas: number;
 }
 
@@ -56,11 +57,21 @@ export interface Stage {
   id: string;
   name: string;
   team: TeamId;
-  /** Results that the item must have when it arrives. */
+  /**
+   * The stages that must be done before this one starts. Stages with the same `after` run at the same
+   * time. A stage with two entries waits for both. Without it, the stage follows the one before it in
+   * the list.
+   */
+  after?: string[] | undefined;
+  /** Results that the item must have when the stage starts. */
   needs: string[];
   /** Results that the item must have before the handoff. */
   makes: string[];
   gate?: Gate | undefined;
+  /** For a subtask: the stage that asked for it. That stage cannot hand off while the subtask is open. */
+  parent?: string | undefined;
+  /** For a subtask: what the stage that asked for it needs. */
+  outcome?: string | undefined;
 }
 
 export interface DoneCheck {
@@ -89,8 +100,11 @@ export type Actor =
   | { kind: 'agent'; id: string }
   | { kind: 'rule'; id: 'rule' };
 
-export type Status =
-  'queued' | 'in_work' | 'waiting' | 'ready' | 'accepted' | 'cancelled' | 'declined';
+/** `open` means that some stage is not done. `ready` means that all stages are done. */
+export type Status = 'open' | 'ready' | 'accepted' | 'cancelled' | 'declined';
+
+/** `dropped` is the end of a subtask that nobody needs any more. */
+export type StepStatus = 'not_started' | 'queued' | 'in_work' | 'waiting' | 'done' | 'dropped';
 
 export interface Result {
   name: string;
@@ -127,12 +141,32 @@ export interface Question {
 export type Waiting =
   | { on: 'question'; since: number; question: Question }
   | { on: 'approval'; since: number; result: string; version: number; approver: PersonId }
-  | { on: 'side_request'; since: number; child: ItemId };
+  | { on: 'subtask'; since: number; stage: string };
 
 export interface HandoffNote {
   done: string;
   next: string;
   watch: string;
+}
+
+/** The state of one stage of one item. An item can have some steps open at the same time. */
+export interface Step {
+  /** The id of the stage. */
+  stage: string;
+  status: StepStatus;
+  holder: Actor | null;
+  /** The number of the last claim on this step. No two claims of one item have the same number. */
+  claim: number;
+  claimedAt: number | null;
+  waiting: Waiting | null;
+  /** True for a step that comes back to its team. It goes before new work. */
+  front: boolean;
+  /** The place that the lead gave it, if any. */
+  order: number | null;
+  expedite: boolean;
+  queuedAt: number;
+  /** What the holder wrote at the handoff, for the stages that follow. */
+  note: HandoffNote | null;
 }
 
 export interface Item {
@@ -141,6 +175,8 @@ export interface Item {
   routeVersion: number;
   /** A copy of the route. A change of the settings does not move an item that is under way. */
   stages: Stage[];
+  /** One step for each stage, in the same order. */
+  steps: Step[];
   title: string;
   outcome: string;
   doneChecks: DoneCheck[];
@@ -148,28 +184,16 @@ export interface Item {
   owner: PersonId;
   accepter: PersonId;
   due: string | null;
-  expedite: boolean;
-  parent: ItemId | null;
   status: Status;
-  stage: number;
-  holder: Actor | null;
-  /** It grows with each claim. A session that lost its claim still has the old number. */
-  claim: number;
-  claimedAt: number | null;
-  waiting: Waiting | null;
-  /** True for an item that comes back to its team. It goes before new work. */
-  front: boolean;
-  /** The place that the lead gave it, if any. */
-  order: number | null;
-  queuedAt: number;
+  /** It grows with each claim on any step. A session that lost its claim still has the old number. */
+  claims: number;
+  /** The number of claims at the last question about the length of the work. */
+  claimsAsked: number;
   results: Result[];
   approvals: Approval[];
-  sideRequests: ItemId[];
+  /** The number of subtasks that the item got in its life. */
+  subtasks: number;
   sendBacks: number;
-  steps: number;
-  /** The number of steps at the last question about the length of the work. */
-  stepsAsked: number;
-  note: HandoffNote | null;
   createdAt: number;
   /** When all stages were done. */
   readyAt: number | null;
@@ -193,8 +217,8 @@ export type EventKind =
   | 'refused'
   | 'handed_off'
   | 'sent_back'
-  | 'side_request'
-  | 'side_ended'
+  | 'subtask_added'
+  | 'subtask_ended'
   | 'rerouted'
   | 'reordered'
   | 'expedited'
@@ -207,7 +231,10 @@ export type EventKind =
   | 'started'
   | 'blanked';
 
-/** An entry of the log. `item` is null for a stop or a start, because those concern a team or all. */
+/**
+ * An entry of the log. `item` is null for a stop or a start, because those concern a team or all.
+ * `stage` is null for an entry about the item as a whole.
+ */
 export interface LogEvent {
   item: ItemId | null;
   at: number;
@@ -223,7 +250,8 @@ export interface LogEvent {
 export interface EventData {
   item?: Item;
   amend?: Amend;
-  stage?: number;
+  /** The stage that a send-back or a return goes to. */
+  target?: string;
   front?: boolean;
   reason?: string;
   result?: Result;
@@ -233,11 +261,14 @@ export interface EventData {
   approval?: Approval;
   waiting?: Waiting;
   note?: HandoffNote;
-  child?: ItemId;
+  /** The stage of a new subtask. */
+  subtask?: Stage;
+  /** True when a subtask ended because nobody needs it any more. */
+  dropped?: boolean;
   stages?: Stage[];
   order?: number | null;
   on?: boolean;
-  steps?: number;
+  claims?: number;
   /** The team of a stop or a start. Null means all teams. */
   scope?: TeamId | null;
 }
@@ -260,9 +291,11 @@ export type Command =
       due?: string | null | undefined;
     }
   | { do: 'amend'; item: ItemId; change: Amend }
-  | { do: 'claim'; item: ItemId }
+  /** Without `stage`, it is the step of this item in the queue of the actor's team. */
+  | { do: 'claim'; item: ItemId; stage?: string | undefined }
+  // The number of a claim names the step. So the commands of a holder need no stage.
   | { do: 'release'; item: ItemId; claim: number; reason: string }
-  | { do: 'take_back'; item: ItemId; reason: string }
+  | { do: 'take_back'; item: ItemId; stage?: string | undefined; reason: string }
   | { do: 'note'; item: ItemId; claim: number; text: string }
   | { do: 'comment'; item: ItemId; text: string }
   | { do: 'add_result'; item: ItemId; claim: number; name: string; hash: string }
@@ -277,20 +310,31 @@ export type Command =
     }
   | { do: 'answer'; item: ItemId; question: string; choice: string | null; text: string }
   | { do: 'request_approval'; item: ItemId; claim: number }
-  | { do: 'decide'; item: ItemId; version: number; approve: boolean; reason: string }
+  | {
+      do: 'decide';
+      item: ItemId;
+      /** Necessary only when two approvals of one item are open. */
+      result?: string | undefined;
+      version: number;
+      approve: boolean;
+      reason: string;
+    }
   | { do: 'hand_off'; item: ItemId; claim: number; note: HandoffNote }
   | { do: 'send_back'; item: ItemId; claim: number; stage: string; reason: string }
   | {
-      do: 'side_request';
+      do: 'subtask';
       item: ItemId;
       claim: number;
       team: TeamId;
       title: string;
       outcome: string;
+      /** True when the holder stops until the subtask is done. An agent always waits. */
+      wait: boolean;
     }
+  | { do: 'drop_subtask'; item: ItemId; stage: string; reason: string }
   | { do: 'reroute'; item: ItemId; stages: string[]; reason: string }
   | { do: 'reorder'; team: TeamId; items: ItemId[] }
-  | { do: 'expedite'; item: ItemId; on: boolean }
+  | { do: 'expedite'; item: ItemId; stage?: string | undefined; on: boolean }
   | { do: 'accept'; item: ItemId; confirmed: string[] }
   | { do: 'return_result'; item: ItemId; stage: string; reason: string }
   | { do: 'cancel'; item: ItemId; reason: string }

@@ -1,22 +1,38 @@
 {
   "type": "customer-feature-rollout",
   "name": "Customer feature rollout",
-  "version": 1,
+  "version": 2,
   "stages": [
-    { "id": "intake", "name": "Intake", "team": "product", "needs": [], "makes": ["scope"] },
+    {
+      "id": "intake",
+      "name": "Intake",
+      "team": "product",
+      "needs": [],
+      "makes": ["scope"]
+    },
     {
       "id": "solution",
       "name": "Solution check",
       "team": "architecture",
       "needs": ["scope"],
-      "makes": ["solution-note"]
+      "makes": ["solution-note"],
+      "after": ["intake"]
     },
     {
       "id": "documentation",
       "name": "Documentation",
       "team": "docs",
       "needs": ["scope", "solution-note"],
-      "makes": ["doc-page"]
+      "makes": ["doc-page"],
+      "after": ["solution"]
+    },
+    {
+      "id": "plan",
+      "name": "Customer plan",
+      "team": "success",
+      "needs": ["scope", "solution-note"],
+      "makes": ["customer-plan"],
+      "after": ["solution"]
     },
     {
       "id": "launch",
@@ -24,27 +40,45 @@
       "team": "marketing",
       "needs": ["doc-page"],
       "makes": ["launch-note"],
-      "gate": { "result": "launch-note", "approver": "mara" }
-    },
-    {
-      "id": "plan",
-      "name": "Customer plan",
-      "team": "success",
-      "needs": ["launch-note"],
-      "makes": ["customer-plan"]
+      "gate": {
+        "result": "launch-note",
+        "approver": "mara"
+      },
+      "after": ["documentation"]
     },
     {
       "id": "outreach",
       "name": "Account outreach",
       "team": "accounts",
-      "needs": ["customer-plan"],
+      "needs": ["launch-note", "customer-plan"],
       "makes": ["customer-message"],
-      "gate": { "result": "customer-message", "approver": "theo", "outbox": true }
+      "gate": {
+        "result": "customer-message",
+        "approver": "theo",
+        "outbox": true
+      },
+      "after": ["launch", "plan"]
     }
   ],
   "doneChecks": [
-    { "id": "page", "text": "The documentation page is ready", "by": { "result": "doc-page" } },
-    { "id": "note", "text": "The launch note is approved", "by": { "approved": "launch-note" } },
-    { "id": "plan", "text": "Each account has a dated plan", "by": "person" }
+    {
+      "id": "page",
+      "text": "The documentation page is ready",
+      "by": {
+        "result": "doc-page"
+      }
+    },
+    {
+      "id": "note",
+      "text": "The launch note is approved",
+      "by": {
+        "approved": "launch-note"
+      }
+    },
+    {
+      "id": "plan",
+      "text": "Each account has a dated plan",
+      "by": "person"
+    }
   ]
 }

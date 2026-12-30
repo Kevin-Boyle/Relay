@@ -10,7 +10,7 @@ import { ALLOWED, runClaude, sessionOptions, toolProblem } from '../../src/agent
 import { Dispatcher, type Job, NoModel, type Runner, Slots } from '../../src/agent/dispatcher.ts';
 import { PERSON, stepHistory } from '../../src/agent/history.ts';
 import { loadAgents } from '../../src/agent/settings.ts';
-import { stageOf } from '../../src/core/queue.ts';
+import { placesOf, stepOf } from '../../src/core/queue.ts';
 import type { Actor } from '../../src/core/types.ts';
 import { makeApp } from '../../src/server/app.ts';
 import { type Order, Store } from '../../src/store/store.ts';
@@ -54,6 +54,11 @@ function run(order: Order, actor: Actor) {
   return answer.item!;
 }
 
+/** The step of the docs team if no stage is named. */
+const stepAt = (id: string, stage = 'documentation') => stepOf(store.item(id)!, stage)!;
+/** The claim that was made last on the item. */
+const lastClaim = (id: string) => Math.max(...store.item(id)!.steps.map((step) => step.claim));
+
 /** An item in the queue of the docs team. */
 function toDocs(title = 'Export feature'): string {
   const id = run(
@@ -65,7 +70,7 @@ function toDocs(title = 'Export feature'): string {
     ['sam', 'solution-note'],
   ] as const) {
     run({ do: 'claim', item: id }, person(who));
-    const { claim } = store.item(id)!;
+    const claim = lastClaim(id);
     run({ do: 'add_result', item: id, claim, name, text: `The ${name}.` }, person(who));
     run({ do: 'hand_off', item: id, claim, note }, person(who));
   }
@@ -122,7 +127,8 @@ describe('the docs agent', () => {
     const id = toDocs();
     const one = dispatcher(writesPage);
     expect(await one.once()).toBe(true);
-    expect(store.item(id)).toMatchObject({ status: 'queued', stage: 3 });
+    expect(stepAt(id).status).toBe('done');
+    expect(stepAt(id, 'launch').status).toBe('queued');
     expect(store.result(id, 'doc-page', 1)).toBe('# Export');
     expect(store.item(id)!.results.at(-1)!.by).toEqual({ kind: 'agent', id: 'docs-agent' });
     expect(await one.once()).toBe(false);
@@ -153,14 +159,14 @@ describe('the docs agent', () => {
       }),
     );
     await one.once();
-    const { waiting } = store.item(id)!;
+    const { waiting } = stepAt(id);
     if (waiting?.on !== 'question') throw new Error('no question is open');
     expect(waiting.question.to).toEqual(['ines']);
     expect(await one.once()).toBe(false);
     const answer = { choice: 'paid', text: 'Not the trial.' };
     run({ do: 'answer', item: id, question: waiting.question.id, ...answer }, person('ines'));
     await one.once();
-    expect(store.item(id)!.stage).toBe(3);
+    expect(stepAt(id).status).toBe('done');
   });
 
   test('continues after a session that ended in the middle', async () => {
@@ -174,7 +180,7 @@ describe('the docs agent', () => {
       }),
     );
     await broken.once();
-    expect(store.item(id)).toMatchObject({ status: 'queued', stage: 2, front: true });
+    expect(stepAt(id)).toMatchObject({ status: 'queued', front: true });
     expect(store.log(id).findLast((entry) => entry.kind === 'released')!.text).toContain('killed');
     await dispatcher(
       script(async (call, job) => {
@@ -189,7 +195,7 @@ describe('the docs agent', () => {
         await writesPage(job);
       }),
     ).once();
-    expect(store.item(id)!.stage).toBe(3);
+    expect(stepAt(id).status).toBe('done');
     expect(store.result(id, 'doc-page', 2)).toBe('# Export');
   });
 
@@ -197,7 +203,7 @@ describe('the docs agent', () => {
     const id = toDocs();
     run({ do: 'claim', item: id }, { kind: 'agent', id: agent.id });
     await dispatcher(writesPage).releaseOld();
-    expect(store.item(id)).toMatchObject({ status: 'queued', front: true });
+    expect(stepAt(id)).toMatchObject({ status: 'queued', front: true });
   });
 
   test('leaves a step to a person after three failures', async () => {
@@ -209,7 +215,7 @@ describe('the docs agent', () => {
     });
     for (let i = 0; i < 4; i++) await one.once();
     expect(sessions).toBe(3);
-    const { waiting } = store.item(id)!;
+    const { waiting } = stepAt(id);
     if (waiting?.on !== 'question') throw new Error('no question is open');
     expect(waiting.question.text).toContain('no connection to the model');
     run(
@@ -226,8 +232,8 @@ describe('the docs agent', () => {
       throw new NoModel('Not signed in.', true);
     });
     await one.work();
-    expect(store.item(id)!.status).toBe('queued');
-    expect(stepHistory(store.log(id)).failures).toBe(0);
+    expect(stepAt(id).status).toBe('queued');
+    expect(stepHistory(store.log(id), 'documentation').failures).toBe(0);
   });
 
   test('starts no more sessions than its limit for a day', async () => {
@@ -248,22 +254,22 @@ describe('a person ends a session', () => {
     const id = toDocs();
     const one = dispatcher(waits);
     const end = one.once();
-    await vi.waitFor(() => expect(store.item(id)!.status).toBe('in_work'));
+    await vi.waitFor(() => expect(stepAt(id).status).toBe('in_work'));
     run({ do: 'stop', team: null, reason: 'x' }, person('priya'));
     await end;
-    expect(store.item(id)).toMatchObject({ status: 'queued', holder: null });
+    expect(stepAt(id)).toMatchObject({ status: 'queued', holder: null });
     expect(await one.once()).toBe(false);
     run({ do: 'start', team: null }, person('priya'));
     // The stop was not a failure of the agent.
     expect(store.log(id).findLast((entry) => entry.kind === 'released')!.text).toMatch(/^Paused:/);
     await dispatcher(writesPage).once();
-    expect(store.item(id)!.stage).toBe(3);
+    expect(stepAt(id).status).toBe('done');
   });
 
   test('when the lead takes the item back', async () => {
     const id = toDocs();
     const end = dispatcher(waits).once();
-    await vi.waitFor(() => expect(store.item(id)!.status).toBe('in_work'));
+    await vi.waitFor(() => expect(stepAt(id).status).toBe('in_work'));
     run({ do: 'take_back', item: id, reason: 'I do it' }, person('ines'));
     await end;
     expect(kinds(id).filter((kind) => kind === 'released')).toHaveLength(1);
@@ -273,7 +279,7 @@ describe('a person ends a session', () => {
 describe('what a session can reach', () => {
   function sessionKey(id: string) {
     run({ do: 'claim', item: id }, { kind: 'agent', id: agent.id });
-    const { claim } = store.item(id)!;
+    const claim = lastClaim(id);
     return store.makeKey({ kind: 'session', agent: agent.id, item: id, claim }, 30);
   }
 
@@ -305,7 +311,7 @@ describe('what a session can reach', () => {
     const other = toDocs('Two');
     await withTools({ mcpUrl: `${url}/mcp`, key: sessionKey(id) }, async (call) => {
       expect((await call('read_result', { name: 'scope' })).text).toBe('The scope.');
-      expect((await call('read_result', { name: 'scope', item: other })).text).toMatch(/no such/);
+      expect((await call('read_result', { name: 'scope', item: other })).bad).toBe(true);
       expect((await call('request_approval')).bad).toBe(true);
       expect((await call('hand_off', note)).text).toBe('Still to make: doc-page.');
     });
@@ -324,11 +330,12 @@ function toTeam(team: string, title = 'Export feature'): string {
   const create = { do: 'create', type: 'customer-feature-rollout', title } as const;
   const id = run({ ...create, outcome: 'Used.', owner: 'priya' }, person('priya'));
   for (;;) {
-    const stage = stageOf(store.item(id)!);
-    if (stage.team === team) return id;
+    const queued = placesOf(store.item(id)!).filter((place) => place.step.status === 'queued');
+    if (queued.some((place) => place.stage.team === team)) return id;
+    const { stage } = queued[0]!;
     const actor = worker[stage.team]!;
-    run({ do: 'claim', item: id }, actor);
-    const base = { item: id, claim: store.item(id)!.claim };
+    run({ do: 'claim', item: id, stage: stage.id }, actor);
+    const base = { item: id, claim: lastClaim(id) };
     for (const name of stage.makes) {
       run({ do: 'add_result', ...base, name, text: `The ${name}.` }, actor);
     }
@@ -336,9 +343,9 @@ function toTeam(team: string, title = 'Export feature'): string {
       run({ do: 'request_approval', ...base }, actor);
       const decision = { do: 'decide', item: id, version: 1, approve: true, reason: '' } as const;
       run(decision, person(stage.gate.approver));
-      run({ do: 'claim', item: id }, actor);
+      run({ do: 'claim', item: id, stage: stage.id }, actor);
     }
-    run({ do: 'hand_off', item: id, claim: store.item(id)!.claim, note }, actor);
+    run({ do: 'hand_off', item: id, claim: lastClaim(id), note }, actor);
   }
 }
 
@@ -397,7 +404,7 @@ describe('six agents', () => {
   test.each(settings.company.agents)('$id has the tools of Relay and nothing else', async (one) => {
     const id = toTeam(one.team);
     run({ do: 'claim', item: id }, { kind: 'agent', id: one.id });
-    const { claim } = store.item(id)!;
+    const claim = lastClaim(id);
     const key = store.makeKey({ kind: 'session', agent: one.id, item: id, claim }, 30);
     await withTools({ mcpUrl: `${url}/mcp`, key }, async (_, client) => {
       const { tools } = await client.listTools();
@@ -417,7 +424,10 @@ describe('six agents', () => {
     await untilQuiet(dispatchers);
 
     // The marketing agent waits at the first gate. No agent can decide it.
-    expect(store.item(id)).toMatchObject({ stage: 3, waiting: { on: 'approval', version: 1 } });
+    expect(stepAt(id, 'launch').waiting).toMatchObject({ on: 'approval', version: 1 });
+    // The plan needs nothing from the docs team, so the two stages did not wait for each other.
+    expect(stepAt(id, 'plan').status).toBe('done');
+    expect(stepAt(id, 'outreach').status).toBe('not_started');
     const decide = { do: 'decide', item: id, version: 1, approve: true, reason: '' } as const;
     for (const one of ['marketing-agent', 'accounts-agent']) {
       expect(store.run(decide, { kind: 'agent', id: one }, `agent-${one}`).ok).toBe(false);
@@ -427,16 +437,13 @@ describe('six agents', () => {
 
     run({ ...decide, approve: false, reason: 'Say that it is for paid plans.' }, person('mara'));
     await untilQuiet(dispatchers);
-    expect(store.item(id)).toMatchObject({ stage: 3, waiting: { on: 'approval', version: 2 } });
+    expect(stepAt(id, 'launch').waiting).toMatchObject({ on: 'approval', version: 2 });
     expect(store.result(id, 'launch-note', 2)).toContain('Say that it is for paid plans.');
     run({ ...decide, version: 2 }, person('mara'));
     await untilQuiet(dispatchers);
 
     // The second gate. The message to customers is in no outbox before a person approves it.
-    expect(store.item(id)).toMatchObject({
-      stage: 5,
-      waiting: { on: 'approval', approver: 'theo' },
-    });
+    expect(stepAt(id, 'outreach').waiting).toMatchObject({ on: 'approval', approver: 'theo' });
     expect(store.item(id)!.approvals.map((one) => one.result)).toEqual(['launch-note']);
     run(decide, person('theo'));
     await untilQuiet(dispatchers);
@@ -460,6 +467,34 @@ describe('six agents', () => {
     expect(store.differences()).toEqual([]);
   });
 
+  test('an agent gives a subtask to another team, and continues when it is done', async () => {
+    const id = toTeam('docs');
+    const asksFirst: Runner = async (job) => {
+      if (job.agent.id !== 'docs-agent') return doesItsStage(job);
+      return withTools(job, async (call) => {
+        const work = JSON.parse((await call('get_work')).text) as { your_subtasks: unknown[] };
+        if (work.your_subtasks.length > 0) return doesItsStage(job);
+        const subtask = { team: 'product', title: 'Name the plans', outcome: 'A list of plans.' };
+        // An agent cannot give a subtask to its own team. That would hide work in its own queue.
+        expect((await call('subtask', { ...subtask, team: 'docs' })).bad).toBe(true);
+        expect((await call('subtask', subtask)).bad).toBe(false);
+        // The session ended with the subtask.
+        expect((await call('hand_off', note)).bad).toBe(true);
+        return 'asked';
+      });
+    };
+    const dispatchers = all(asksFirst);
+    await untilQuiet(dispatchers);
+    expect(stepAt(id, 'sub-1')).toMatchObject({ status: 'done' });
+    const did = store
+      .log(id)
+      .filter((entry) => entry.stage === 'sub-1' && entry.kind === 'claimed');
+    expect(did.map((entry) => entry.actor.id)).toEqual(['product-agent']);
+    expect(stepAt(id).status).toBe('done');
+    expect(kinds(id)).toContain('subtask_ended');
+    expect(store.differences()).toEqual([]);
+  });
+
   test('all agents together start no more sessions than the limit', async () => {
     const second = toTeam('docs', 'Two');
     toTeam('product', 'One');
@@ -476,7 +511,7 @@ describe('six agents', () => {
     expect(moved.filter(Boolean)).toHaveLength(1);
     await untilQuiet(dispatchers);
     expect(most).toBe(1);
-    expect(store.item(second)!.stage).toBeGreaterThan(2);
+    expect(stepAt(second).status).toBe('done');
   });
 });
 
@@ -500,7 +535,7 @@ test('the real Agent SDK does a step with the tools of Relay and refuses all oth
   try {
     const said: string[] = [];
     await new Dispatcher(new Api(url, newKey), agent, runClaude, (text) => said.push(text)).once();
-    expect(store.item(id), said.join('\n')).toMatchObject({ stage: 3, status: 'queued' });
+    expect(stepAt(id).status, said.join('\n')).toBe('done');
     expect(store.result(id, 'doc-page', 1)).toBe('# Export');
     expect(existsSync(join(folder, 'escaped'))).toBe(false);
     const offered = model.requests.flatMap((one) => one.tools?.map((tool) => tool.name) ?? []);

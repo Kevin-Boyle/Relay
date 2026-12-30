@@ -35,10 +35,10 @@ export const TOOLS = {
     description:
       'Send the item back to an earlier stage because its work has an error or a part is missing. Say exactly what must change. This ends your session.',
   },
-  side_request: {
+  subtask: {
     reads: false,
     description:
-      'Ask another team for a piece of work that you need before you can finish. This ends your session. A new session continues when the other team is done.',
+      'Give another team a subtask: a piece of work that you need before you can finish your step. The item stays with you. This ends your session. A new session continues when the other team is done.',
   },
   give_back: {
     reads: false,

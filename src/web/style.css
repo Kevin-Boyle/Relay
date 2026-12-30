@@ -413,15 +413,21 @@ dialog::backdrop {
 }
 
 .route {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-auto-columns: minmax(0, 1fr);
+  grid-auto-flow: row dense;
   gap: 12px 6px;
   margin: 0;
   padding: 0;
   list-style: none;
 }
+.route .subtask {
+  margin-top: 4px;
+  padding-left: 8px;
+  border-left: 2px solid #c3ccd4;
+}
 .route li {
-  flex: 1 1 130px;
+  grid-column: var(--column);
   padding-top: 8px;
   border-top: 4px solid #c3ccd4;
   color: var(--soft);
@@ -484,6 +490,10 @@ details + details {
   }
 }
 @media (max-width: 900px) {
+  /* A narrow screen has no room for columns. The text of each stage says what it waits for. */
+  .route li {
+    grid-column: 1;
+  }
   .split {
     grid-template-columns: minmax(0, 1fr);
   }

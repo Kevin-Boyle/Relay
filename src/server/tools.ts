@@ -2,8 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { isApproved, latest } from '../core/decide.ts';
-import { ended, stageOf, teamOf } from '../core/queue.ts';
-import type { Actor, Item } from '../core/types.ts';
+import {
+  followers,
+  heldPlace,
+  isOpen,
+  type Place,
+  placesOf,
+  teamOf,
+  upstream,
+} from '../core/queue.ts';
+import type { Actor } from '../core/types.ts';
 import type { Key, Order, Store } from '../store/store.ts';
 import { noteShape, optionShape } from './orders.ts';
 import { TOOLS, type ToolName } from './tool-names.ts';
@@ -24,24 +32,23 @@ export function makeTools(store: Store, key: Session): McpServer {
   const actor: Actor = { kind: 'agent', id: key.agent };
   const base = { item: key.item, claim: key.claim };
 
-  /** The item, or nothing when this session does not hold it any more. */
-  const mine = (): Item | undefined => {
+  /** The step, or nothing when this session does not hold it any more. */
+  const mine = (): Place | undefined => {
     const item = store.item(key.item);
-    const holds = item?.claim === key.claim && item.holder?.id === key.agent;
-    return holds ? item : undefined;
+    return item && heldPlace(item, key.claim, actor);
   };
 
   function tool<Shape extends z.ZodObject>(
     name: ToolName,
     inputSchema: Shape,
-    work: (item: Item, input: z.output<Shape>) => string | Order,
+    work: (place: Place, input: z.output<Shape>) => string | Order,
     done = 'Done.',
   ) {
     const { description, reads } = TOOLS[name];
     const run = (input: unknown) => {
-      const item = mine();
-      if (!item) return answer('This claim has ended. Stop now. Do not try again.', true);
-      const result = work(item, input as z.output<Shape>);
+      const place = mine();
+      if (!place) return answer('This claim has ended. Stop now. Do not try again.', true);
+      const result = work(place, input as z.output<Shape>);
       if (typeof result === 'string') return answer(result);
       const outcome = store.run(result, actor, randomUUID());
       return outcome.ok ? answer(done) : answer(outcome.text, true);
@@ -58,20 +65,17 @@ export function makeTools(store: Store, key: Session): McpServer {
   const line = z.string().max(300);
   const text = z.string().max(2000);
 
-  tool('get_work', z.object({}), (item) => describe(store, item));
+  tool('get_work', z.object({}), (place) => describe(store, place));
   tool(
     'read_result',
-    z.object({
+    // A session reads the results of its own item only. So the input cannot name an item.
+    z.strictObject({
       name: z.string(),
       version: z.number().int().optional().describe('The newest version if you leave it out'),
-      item: z.string().optional().describe('A related item. This item if you leave it out'),
     }),
-    (item, input) => {
-      const id = input.item ?? item.id;
-      const related = id === item.id || id === item.parent || item.sideRequests.includes(id);
-      const from = related ? store.item(id) : undefined;
-      const version = input.version ?? (from && latest(from, input.name)?.version);
-      const found = version === undefined ? undefined : store.result(id, input.name, version);
+    ({ item }, input) => {
+      const version = input.version ?? latest(item, input.name)?.version;
+      const found = version === undefined ? undefined : store.result(item.id, input.name, version);
       return found ?? 'There is no such result.';
     },
   );
@@ -104,9 +108,10 @@ export function makeTools(store: Store, key: Session): McpServer {
     END,
   );
   tool(
-    'side_request',
-    z.object({ team: z.string().describe('The id of the team'), title: line, outcome: text }),
-    (_, input) => ({ do: 'side_request', ...base, ...input }),
+    'subtask',
+    z.object({ team: z.string().describe('The id of another team'), title: line, outcome: text }),
+    // An agent cannot continue beside a subtask, because its session ends with this call.
+    (_, input) => ({ do: 'subtask', ...base, ...input, wait: true }),
     END,
   );
   tool(
@@ -119,8 +124,8 @@ export function makeTools(store: Store, key: Session): McpServer {
 }
 
 /** The state of the gate of this stage, so that the agent does not have to work it out from the log. */
-function approvalOf(store: Store, item: Item) {
-  const { gate } = stageOf(item);
+function approvalOf(store: Store, { item, stage }: Place) {
+  const { gate } = stage;
   if (!gate) return null;
   const newest = latest(item, gate.result);
   if (!newest) return { state: 'nothing saved yet' };
@@ -137,24 +142,20 @@ function approvalOf(store: Store, item: Item) {
 }
 
 /** All that the agent needs to start. It is JSON, so the words of people are clearly data. */
-function describe(store: Store, item: Item): string {
-  const stage = stageOf(item);
+function describe(store: Store, place: Place): string {
+  const { item, stage } = place;
   const { settings } = store;
   const names = [...new Set(item.results.map((one) => one.name))];
-  const related = [item.parent, ...item.sideRequests].flatMap((id) => {
-    const one = id === null ? undefined : store.item(id);
-    if (!one) return [];
-    return {
-      item: one.id,
-      relation:
-        one.id === item.parent ? 'asked for this side request' : 'side request of this item',
-      title: one.title,
-      outcome: one.outcome,
-      status: one.status,
-      ended: ended(one),
-      results: [...new Set(one.results.map((result) => result.name))],
-    };
+  const team = (id: string) => teamOf(settings, id)?.name;
+  const short = (one: Place) => ({
+    id: one.stage.id,
+    name: one.stage.name,
+    team: team(one.stage.team),
+    status: one.step.status,
   });
+  const places = placesOf(item);
+  const before = upstream(item.stages, stage.id);
+  const asker = places.find((one) => one.stage.id === stage.parent);
   const log = store
     .log(item.id)
     .filter((entry) => entry.kind !== 'queued' && entry.kind !== 'claimed')
@@ -171,16 +172,26 @@ function describe(store: Store, item: Item): string {
       title: item.title,
       outcome: item.outcome,
       due: item.due,
-      stage: { id: stage.id, name: stage.name, team: teamOf(settings, stage.team)?.name },
+      stage: { id: stage.id, name: stage.name, team: team(stage.team) },
+      // A subtask has its own outcome. The outcome of the item is the larger aim.
+      subtask_for: asker ? { ...short(asker), outcome_of_this_subtask: stage.outcome } : null,
       you_make: stage.makes,
       you_need: stage.needs,
       needs_approval: stage.gate?.result ?? null,
-      approval: approvalOf(store, item),
-      next_stage: item.stages[item.stage + 1]?.name ?? null,
-      earlier_stages: item.stages.slice(0, item.stage).map(({ id, name }) => ({ id, name })),
-      handoff_note: item.note,
+      approval: approvalOf(store, place),
+      next_stages: followers(item, stage.id).map(({ name }) => name),
+      earlier_stages: places.filter((one) => before.has(one.stage.id)).map(short),
+      // Other teams can work on the same item at the same time. Their results can be missing still.
+      stages_at_the_same_time: places
+        .filter((one) => one !== place && isOpen(one.step) && one.stage.parent === undefined)
+        .map(short),
+      your_subtasks: places
+        .filter((one) => one.stage.parent === stage.id)
+        .map((one) => ({ ...short(one), outcome: one.stage.outcome, note: one.step.note })),
+      handoff_notes: places
+        .filter((one) => (stage.after ?? []).includes(one.stage.id) && one.step.note)
+        .map((one) => ({ from: one.stage.name, note: one.step.note })),
       results: names.map((name) => ({ name, newest_version: latest(item, name)!.version })),
-      related,
       teams: settings.company.teams.map(({ id, name }) => ({ id, name })),
       log,
     },

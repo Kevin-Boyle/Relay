@@ -103,7 +103,12 @@ describe('the log', () => {
     store.close();
     store = new Store(folder, settings, () => now);
     expect(store.differences()).toEqual([]);
-    expect(store.item('W-1')).toMatchObject({ stage: 1, status: 'queued' });
+    expect(
+      store
+        .item('W-1')!
+        .steps.map((step) => step.status)
+        .slice(0, 3),
+    ).toEqual(['done', 'queued', 'not_started']);
   });
 
   test('shows when the stored state was changed by hand', () => {
@@ -183,7 +188,8 @@ describe('the clock', () => {
     expect(store.sweep()).toBe(0);
     now += 2 * 60_000;
     expect(store.sweep()).toBeGreaterThan(0);
-    expect(store.item('W-1')).toMatchObject({ status: 'queued', front: true, holder: null });
+    const docs = store.item('W-1')!.steps.find((step) => step.stage === 'documentation');
+    expect(docs).toMatchObject({ status: 'queued', front: true, holder: null });
     expect(store.report('W-1', 3, agent)).toBe(false);
     expect(store.differences()).toEqual([]);
   });

@@ -73,8 +73,30 @@ test('one item goes through six teams by hand', async ({ page, service, errors }
   await page.getByRole('button', { name: 'Start as Sam' }).click();
   await handOff(page);
 
+  // Two teams have the item at the same time. Neither waits for the other.
+  await expect(page.getByRole('button', { name: 'Start as Jo' })).toBeVisible();
+  await expect(page.getByText('2 stages are open at the same time')).toBeVisible();
   await doStage(page, 'Ines', 'Doc page', '# Export\nChoose Export in the menu.');
+  await noFaults(page);
+  await shot(page, 'item-two-teams');
+
+  // Ines gives a subtask to Product and stops until it is done. The item stays with her team.
+  await page.getByText('Other actions').click();
+  await page.getByLabel('Action').selectOption('subtask');
+  await page.getByLabel('Team', { exact: true }).selectOption('product');
+  await page.getByLabel('What do you need?').fill('Name the plans that get it');
+  await page.getByLabel('Outcome', { exact: true }).fill('A list of the plans.');
+  await page.getByLabel('Stop my work until it is done').check();
+  await page.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect(
+    page.getByText('Subtask for Product: Name the plans that get it. In the queue'),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'Start as Priya' }).click();
+  await handOff(page, 'Paid plans only.');
+  await expect(page.getByText('Paid plans only.').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Start as Ines' }).click();
   await handOff(page);
+  await expect(page.getByRole('button', { name: 'Start as Jo' })).toBeVisible();
 
   // Mara refuses the first version. The approval of version 2 covers version 2 only.
   await expect(page.getByRole('button', { name: 'Start as Mara' })).toHaveCount(0);

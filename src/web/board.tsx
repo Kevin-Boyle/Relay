@@ -1,5 +1,14 @@
 import { useState } from 'react';
-import { ended, inTeam, nextFor, queueOf, seatsOf } from '../core/queue.ts';
+import {
+  ended,
+  inTeam,
+  nextFor,
+  openPlaces,
+  type Place,
+  placesOf,
+  queueOf,
+  seatsOf,
+} from '../core/queue.ts';
 import type { Item, Team } from '../core/types.ts';
 import {
   Choice,
@@ -15,7 +24,7 @@ import {
   Who,
 } from './parts.tsx';
 import { useNow, useView } from './state.ts';
-import { dateOf, personName, waited, waitsFor } from './words.ts';
+import { dateOf, personName, stepLine, teamName, waited } from './words.ts';
 
 export function Board() {
   const settings = useSettings();
@@ -27,8 +36,9 @@ export function Board() {
   const ready = open.filter((item) => item.status === 'ready');
   const done = all.filter(ended).sort((a, b) => b.endedAt! - a.endedAt!);
   const oldest = open
-    .filter((item) => item.status === 'queued')
-    .sort((a, b) => a.queuedAt - b.queuedAt)[0];
+    .flatMap(placesOf)
+    .filter((place) => place.step.status === 'queued')
+    .sort((a, b) => a.step.queuedAt - b.step.queuedAt)[0];
   return (
     <main className="wide">
       <div className="between">
@@ -36,7 +46,7 @@ export function Board() {
           <h1 tabIndex={-1}>Board</h1>
           <p className="soft">
             {oldest
-              ? `The longest wait in a queue is ${waited(now - oldest.queuedAt)}, for ${oldest.id}.`
+              ? `The longest wait in a queue is ${waited(now - oldest.step.queuedAt)}, for ${oldest.item.id}.`
               : 'No item waits in a queue.'}
           </p>
         </div>
@@ -82,10 +92,9 @@ const NONE: Record<string, string> = {
 function Column({ team, now }: { team: Team; now: number }) {
   const settings = useSettings();
   const { world } = useView();
-  // A finished item is still at its last stage, but it does not wait for that team.
-  const here = inTeam(world, team.id).filter((item) => item.status !== 'ready');
+  const here = inTeam(world, team.id);
   const queue = queueOf(world, team.id);
-  const oldest = Math.min(...queue.map((item) => item.queuedAt));
+  const oldest = Math.min(...queue.map((place) => place.step.queuedAt));
   const next = nextFor(world, settings, team.id);
   const why = 'none' in next ? NONE[next.none] : undefined;
   return (
@@ -100,26 +109,34 @@ function Column({ team, now }: { team: Team; now: number }) {
         </p>
         {why && queue.length > 0 && <p className="small attention">{why}</p>}
       </div>
-      <Group title="In work" items={here.filter((item) => item.status === 'in_work')} now={now} />
-      <Group title="Waiting" items={here.filter((item) => item.status === 'waiting')} now={now} />
-      <Group title="Queue, next first" items={queue} now={now} />
+      <Group
+        title="In work"
+        places={here.filter((one) => one.step.status === 'in_work')}
+        now={now}
+      />
+      <Group
+        title="Waiting"
+        places={here.filter((one) => one.step.status === 'waiting')}
+        now={now}
+      />
+      <Group title="Queue, next first" places={queue} now={now} />
     </section>
   );
 }
 
-function Group({ title, items, now }: { title: string; items: Item[]; now: number }) {
+function Group({ title, places, now }: { title: string; places: Place[]; now: number }) {
   return (
     <div className="stack tight">
       <h3>{title}</h3>
-      {items.length === 0 ? (
+      {places.length === 0 ? (
         <p className="small soft">None</p>
       ) : (
         <ul className="plain stack tight">
-          {items.map((item) => (
-            <li key={item.id} className="tile">
-              <Link to={`/items/${item.id}`}>{item.title}</Link>
-              <span className="id">{item.id}</span>
-              <Line item={item} now={now} />
+          {places.map((place) => (
+            <li key={`${place.item.id} ${place.stage.id}`} className="tile">
+              <Link to={`/items/${place.item.id}`}>{place.item.title}</Link>
+              <span className="id">{place.item.id}</span>
+              <Line place={place} now={now} />
             </li>
           ))}
         </ul>
@@ -128,39 +145,68 @@ function Group({ title, items, now }: { title: string; items: Item[]; now: numbe
   );
 }
 
-function Line({ item, now }: { item: Item; now: number }) {
+function Line({ place, now }: { place: Place; now: number }) {
   const settings = useSettings();
-  if (item.status === 'in_work') {
+  const { item, stage, step } = place;
+  // Other teams can have the same item at the same time. The tile says so, because a team that sees
+  // only its own column would not know.
+  const others = openPlaces(item).filter((one) => one.stage.team !== stage.team);
+  const also = others.length > 0 && (
+    <span className="small soft">
+      Also with {[...new Set(others.map((one) => teamName(settings, one.stage.team)))].join(', ')}
+    </span>
+  );
+  const subtask = stage.parent !== undefined && (
+    <span className="small soft">Subtask: {stage.name}</span>
+  );
+  if (step.status === 'in_work') {
     return (
-      <span className="small soft">
-        <Who actor={item.holder!} />, {waited(now - item.claimedAt!)}
-      </span>
+      <>
+        {subtask}
+        <span className="small soft">
+          <Who actor={step.holder!} />, {waited(now - step.claimedAt!)}
+        </span>
+        {also}
+      </>
     );
   }
-  if (item.waiting?.on === 'side_request') {
-    return <span className="small soft">Side request {item.waiting.child}</span>;
-  }
-  if (item.waiting) {
-    const name = personName(settings, waitsFor(item)[0]!);
-    const what = item.waiting.on === 'question' ? `Question to ${name}` : `Approval from ${name}`;
+  const { waiting } = step;
+  if (waiting?.on === 'subtask') {
     return (
-      <span className="small attention">
-        {what}, {waited(now - item.waiting.since)}
-      </span>
+      <>
+        <span className="small soft">{stepLine(settings, place, now)}</span>
+        {also}
+      </>
+    );
+  }
+  if (waiting) {
+    const who = waiting.on === 'question' ? waiting.question.to[0]! : waiting.approver;
+    const name = personName(settings, who);
+    const what = waiting.on === 'question' ? `Question to ${name}` : `Approval from ${name}`;
+    return (
+      <>
+        {subtask}
+        <span className="small attention">
+          {what}, {waited(now - waiting.since)}
+        </span>
+        {also}
+      </>
     );
   }
   return (
     <>
-      {item.expedite && <strong className="small attention">Expedite</strong>}
+      {subtask}
+      {step.expedite && <strong className="small attention">Expedite</strong>}
       {item.sendBacks > 0 && (
         <span className="small attention">
           Sent back {item.sendBacks === 1 ? 'once' : `${item.sendBacks} times`}
         </span>
       )}
       <span className="small soft">
-        Waited {waited(now - item.queuedAt)}
+        Waited {waited(now - step.queuedAt)}
         {item.due && `, due ${dateOf(item.due)}`}
       </span>
+      {also}
     </>
   );
 }

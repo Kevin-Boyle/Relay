@@ -1,7 +1,19 @@
 import { useEffect, useState } from 'react';
 import { checkPasses, isApproved, latest } from '../core/decide.ts';
-import { ended, nextFor, queueOf, stageOf, teamOf } from '../core/queue.ts';
-import type { Item } from '../core/types.ts';
+import {
+  afterOf,
+  ended,
+  followers,
+  isOpen,
+  nextFor,
+  openPlaces,
+  type Place,
+  placesOf,
+  queueOf,
+  teamOf,
+  upstream,
+} from '../core/queue.ts';
+import type { HandoffNote, Item, StepStatus } from '../core/types.ts';
 import type { Entry } from '../store/store.ts';
 import { Ask, useResult } from './asks.tsx';
 import {
@@ -25,6 +37,7 @@ import {
   personName,
   resultName,
   stateLine,
+  stepLine,
   teamName,
   timeOf,
   waitsFor,
@@ -59,31 +72,18 @@ export function ItemPage({ id }: { id: string }) {
       <div>
         <p className="soft small">
           <Link to="/board">Board</Link> / <span className="id">{item.id}</span>
-          {item.parent && (
-            <>
-              {' '}
-              for <Link to={`/items/${item.parent}`}>{item.parent}</Link>
-            </>
-          )}
         </p>
         <h1 tabIndex={-1}>{item.title}</h1>
         <p className={attention ? 'attention' : 'soft'}>{stateLine(settings, item, now)}</p>
       </div>
-      <RouteLine item={item} />
+      <RouteMap item={item} />
       <div className="split">
         <div className="stack wideGap">
           <Ask item={item} now={now} />
-          {item.status === 'queued' && <Queued item={item} />}
-          {item.status === 'in_work' && <InWork key={item.claim} item={item} />}
-          {item.waiting?.on === 'side_request' && (
-            <section className="card">
-              <h2>Waiting for another team</h2>
-              <p>
-                This item continues when{' '}
-                <Link to={`/items/${item.waiting.child}`}>{item.waiting.child}</Link> ends.
-              </p>
-            </section>
-          )}
+          {!ended(item) &&
+            openPlaces(item).map((place) => (
+              <StepCard key={`${place.stage.id} ${place.step.claim}`} place={place} now={now} />
+            ))}
           <Log item={item} />
         </div>
         <aside aria-label="Details" className="stack wideGap">
@@ -101,23 +101,55 @@ export function ItemPage({ id }: { id: string }) {
   );
 }
 
-function RouteLine({ item }: { item: Item }) {
+const STEP: Record<StepStatus, string> = {
+  not_started: 'Later',
+  queued: 'In the queue',
+  in_work: 'In work',
+  waiting: 'Waiting',
+  done: 'Done',
+  dropped: 'Left out',
+};
+
+/**
+ * The route from left to right. Stages in the same column start at the same time. A stage that waits
+ * for two stages stands to the right of both.
+ */
+function RouteMap({ item }: { item: Item }) {
   const settings = useSettings();
-  const all = item.status === 'ready' || item.status === 'accepted';
+  const column = new Map<string, number>();
+  item.stages.forEach((stage, index) => {
+    if (stage.parent !== undefined) return;
+    const before = afterOf(item.stages, index).map((id) => column.get(id) ?? 0);
+    column.set(stage.id, 1 + Math.max(0, ...before));
+  });
+  const nameOf = (id: string) => item.stages.find((one) => one.id === id)?.name ?? id;
   return (
     <ol aria-label="Route" className="route">
-      {item.stages.map((stage, i) => {
-        const state = all || i < item.stage ? 'Done' : i > item.stage ? 'Later' : 'Here now';
+      {placesOf(item).map(({ stage, step }, index) => {
+        if (stage.parent !== undefined) return null;
+        const open = isOpen(step);
+        const before = afterOf(item.stages, index);
+        const subtasks = placesOf(item).filter((one) => one.stage.parent === stage.id);
         return (
           <li
             key={stage.id}
-            className={state === 'Done' ? 'done' : state === 'Later' ? '' : 'here'}
-            aria-current={state === 'Here now' ? 'step' : undefined}
+            className={step.status === 'done' ? 'done' : open ? 'here' : ''}
+            aria-current={open ? 'step' : undefined}
+            style={{ '--column': column.get(stage.id) } as React.CSSProperties}
           >
             {teamName(settings, stage.team)}
             <span>
-              {stage.name}. {state}
+              {stage.name}. {STEP[step.status]}
             </span>
+            {before.length > 1 && step.status === 'not_started' && (
+              <span>Starts after {before.map(nameOf).join(' and ')}</span>
+            )}
+            {subtasks.map((one) => (
+              <span key={one.stage.id} className="subtask">
+                Subtask for {teamName(settings, one.stage.team)}: {one.stage.name}.{' '}
+                {STEP[one.step.status]}
+              </span>
+            ))}
           </li>
         );
       })}
@@ -125,50 +157,83 @@ function RouteLine({ item }: { item: Item }) {
   );
 }
 
-function Queued({ item }: { item: Item }) {
+function StepCard({ place, now }: { place: Place; now: number }) {
+  const settings = useSettings();
+  const { step, stage } = place;
+  if (step.status === 'queued') return <Queued place={place} />;
+  if (step.status === 'in_work') return <InWork place={place} />;
+  if (step.waiting?.on !== 'subtask') return null;
+  return (
+    <section className="card stack">
+      <h2>{stage.name}</h2>
+      <p>{stepLine(settings, place, now)}. This stage continues when the subtask is done.</p>
+    </section>
+  );
+}
+
+const Note = ({ from, note }: { from: string; note: HandoffNote }) => (
+  <blockquote className="stack tight">
+    <p className="soft small">From {from}</p>
+    <p>
+      <strong>Done:</strong> {note.done}
+    </p>
+    <p>
+      <strong>Next:</strong> {note.next}
+    </p>
+    {note.watch && (
+      <p>
+        <strong>Watch for:</strong> {note.watch}
+      </p>
+    )}
+  </blockquote>
+);
+
+function Queued({ place }: { place: Place }) {
   const settings = useSettings();
   const { world } = useView();
   const { busy, error, send } = useSend();
-  const team = stageOf(item).team;
+  const { item, stage, step } = place;
+  const team = stage.team;
   const name = teamName(settings, team);
+  const lead = teamOf(settings, team)!.lead;
   const queue = queueOf(world, team);
-  const place = queue.findIndex((one) => one.id === item.id) + 1;
+  const same = (one: Place) => one.item.id === item.id && one.stage.id === stage.id;
+  const position = queue.findIndex(same) + 1;
   const next = nextFor(world, settings, team);
-  const first = 'item' in next && next.item.id === item.id;
+  const first = 'place' in next && same(next.place);
   const agents = settings.company.agents.filter((one) => one.team === team);
   const why =
-    'item' in next
-      ? `${next.item.id} is before this item.`
+    'place' in next
+      ? `${next.place.item.id} is before this item.`
       : {
           stopped: 'Work is stopped.',
           limit: `${name} is at its limit of open work.`,
           held: 'The queue of the next team is too long, so this team starts nothing new.',
           empty: '',
         }[next.none];
+  const asker = item.stages.find((one) => one.id === stage.parent);
+  const notes = placesOf(item).filter(
+    (one) => (stage.after ?? []).includes(one.stage.id) && one.step.note,
+  );
+  const ids = [...new Set(queue.map((one) => one.item.id))];
   return (
     <section className="card stack">
-      <h2>{stageOf(item).name}</h2>
-      <p>
-        Place {place} of {queue.length} in the queue of {name}. {!first && why}
-      </p>
-      {item.note && (
-        <blockquote className="stack tight">
-          <p>
-            <strong>Done:</strong> {item.note.done}
-          </p>
-          <p>
-            <strong>Next:</strong> {item.note.next}
-          </p>
-          {item.note.watch && (
-            <p>
-              <strong>Watch for:</strong> {item.note.watch}
-            </p>
-          )}
-        </blockquote>
+      <h2>{stage.name}</h2>
+      {asker && (
+        <p>
+          A subtask for {teamName(settings, asker.team)}, who work on “{asker.name}”. They need:{' '}
+          {stage.outcome}
+        </p>
       )}
+      <p>
+        Place {position} of {queue.length} in the queue of {name}. {!first && why}
+      </p>
+      {notes.map((one) => (
+        <Note key={one.stage.id} from={one.stage.name} note={one.step.note!} />
+      ))}
       {first && (
         <div className="row">
-          {workersOf(settings, item).map((person) => (
+          {workersOf(settings, stage).map((person) => (
             <button
               type="button"
               key={person}
@@ -176,7 +241,7 @@ function Queued({ item }: { item: Item }) {
               disabled={busy}
               onClick={() =>
                 send(
-                  { do: 'claim', item: item.id },
+                  { do: 'claim', item: item.id, stage: stage.id },
                   person,
                   `${personName(settings, person)} works on ${item.id}.`,
                 )
@@ -192,43 +257,81 @@ function Queued({ item }: { item: Item }) {
           {agents.map((one) => one.name).join(' or ')} can also take it when it runs.
         </p>
       )}
-      {place > 1 && (
-        <div>
+      <div className="row">
+        {position > 1 && (
           <button
             type="button"
             disabled={busy}
             onClick={() =>
               send(
-                {
-                  do: 'reorder',
-                  team,
-                  items: [item.id, ...queue.map((one) => one.id).filter((id) => id !== item.id)],
-                },
-                teamOf(settings, team)!.lead,
+                { do: 'reorder', team, items: [item.id, ...ids.filter((id) => id !== item.id)] },
+                lead,
                 `${item.id} is first in the queue.`,
               )
             }
           >
-            Move to the front as {personName(settings, teamOf(settings, team)!.lead)}
+            Move to the front as {personName(settings, lead)}
           </button>
-        </div>
-      )}
+        )}
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() =>
+            send(
+              { do: 'expedite', item: item.id, stage: stage.id, on: !step.expedite },
+              lead,
+              step.expedite ? 'It has its usual place again.' : 'It is the expedite item.',
+            )
+          }
+        >
+          {step.expedite ? 'End expedite' : 'Expedite'} as {personName(settings, lead)}
+        </button>
+      </div>
+      {asker && <DropSubtask place={place} />}
       {error}
     </section>
   );
 }
 
-function InWork({ item }: { item: Item }) {
+function DropSubtask({ place }: { place: Place }) {
   const settings = useSettings();
+  const { busy, error, send } = useSend();
+  const { item, stage } = place;
+  return (
+    <details>
+      <summary>This subtask is not necessary any more</summary>
+      <ReasonForm
+        label="Why?"
+        button={`Drop it as ${personName(settings, item.owner)}`}
+        busy={busy}
+        onSend={(reason) =>
+          send(
+            { do: 'drop_subtask', item: item.id, stage: stage.id, reason },
+            item.owner,
+            'The subtask is dropped.',
+          )
+        }
+      />
+      {error}
+    </details>
+  );
+}
+
+function InWork({ place }: { place: Place }) {
+  const settings = useSettings();
+  const { item, stage, step } = place;
   const { busy, error, send } = useSend(item.results.length);
-  const stage = stageOf(item);
-  const holder = item.holder!;
+  const holder = step.holder!;
   const lead = teamOf(settings, stage.team)!.lead;
-  const { claim } = item;
+  const { claim } = step;
   const [done, setDone] = useDraft(`done ${item.id} ${claim}`);
   const [next, setNext] = useDraft(`next ${item.id} ${claim}`);
   const [watch, setWatch] = useDraft(`watch ${item.id} ${claim}`);
-  const after = item.stages[item.stage + 1];
+  const after = followers(item, stage.id);
+  const teams = [...new Set(after.map((one) => teamName(settings, one.team)))].join(' and ');
+  const asker = item.stages.find((one) => one.id === stage.parent);
+  const subtasks = placesOf(item).filter((one) => one.stage.parent === stage.id);
+  const openSubtasks = subtasks.filter((one) => isOpen(one.step));
 
   if (holder.kind !== 'person') {
     return (
@@ -242,7 +345,11 @@ function InWork({ item }: { item: Item }) {
             button={`Take it back as ${personName(settings, lead)}`}
             busy={busy}
             onSend={(reason) =>
-              send({ do: 'take_back', item: item.id, reason }, lead, `${item.id} is in the queue.`)
+              send(
+                { do: 'take_back', item: item.id, stage: stage.id, reason },
+                lead,
+                `${item.id} is in the queue.`,
+              )
             }
           />
         </details>
@@ -254,14 +361,37 @@ function InWork({ item }: { item: Item }) {
   const gate = stage.gate;
   const newest = gate && latest(item, gate.result);
   const toApprove = gate && newest && !isApproved(item, gate.result);
+  const heading = asker
+    ? `Finish the subtask for ${teamName(settings, asker.team)}`
+    : after.length > 0
+      ? `Hand off to ${teams}`
+      : 'Finish this stage';
   return (
     <section className="card stack">
       <h2>
         {stage.name}, by {actorName(settings, holder)}
       </h2>
+      {asker && (
+        <p>
+          A subtask for {teamName(settings, asker.team)}. They need: {stage.outcome}
+        </p>
+      )}
       {stage.makes.map((name) => (
-        <ResultForm key={name} item={item} name={name} />
+        <ResultForm key={name} place={place} name={name} />
       ))}
+      {subtasks.length > 0 && (
+        <div className="stack tight">
+          <h3>Subtasks</h3>
+          <ul className="plain stack tight">
+            {subtasks.map((one) => (
+              <li key={one.stage.id}>
+                {one.stage.name}, {teamName(settings, one.stage.team)}. {STEP[one.step.status]}
+                {one.step.note && <Note from={one.stage.name} note={one.step.note} />}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {toApprove && (
         <div className="stack tight">
           <p>
@@ -292,16 +422,24 @@ function InWork({ item }: { item: Item }) {
           send(
             { do: 'hand_off', item: item.id, claim, note: { done, next, watch } },
             holder.id,
-            after
-              ? `${item.id} is in the queue of ${teamName(settings, after.team)}.`
-              : `${item.id} is ready to accept.`,
+            `${stage.name} is done.`,
           ),
         )}
       >
-        <h3>{after ? `Hand off to ${teamName(settings, after.team)}` : 'Finish the last stage'}</h3>
+        <h3>{heading}</h3>
+        {openSubtasks.length > 0 && (
+          <p className="soft small">
+            The handoff is possible when{' '}
+            {openSubtasks.length === 1 ? 'the subtask' : 'each subtask'} is done or dropped.
+          </p>
+        )}
         <Field label="What was done?" value={done} onText={setDone} lines={2} />
         <Field
-          label={after ? 'What does the next team do?' : 'What does the accepter check?'}
+          label={
+            after.length > 0 || asker
+              ? 'What does the next team do?'
+              : 'What does the accepter check?'
+          }
           value={next}
           onText={setNext}
           lines={2}
@@ -314,13 +452,14 @@ function InWork({ item }: { item: Item }) {
         </div>
       </form>
       {error}
-      <OtherActions item={item} holder={holder.id} />
+      <OtherActions place={place} holder={holder.id} />
     </section>
   );
 }
 
-function ResultForm({ item, name }: { item: Item; name: string }) {
+function ResultForm({ place, name }: { place: Place; name: string }) {
   const { busy, error, send } = useSend();
+  const { item, step } = place;
   const newest = latest(item, name);
   const saved = useResult(item.id, name, newest?.version);
   const [draft, setDraft] = useDraft(`result ${item.id} ${name}`);
@@ -355,8 +494,8 @@ function ResultForm({ item, name }: { item: Item; name: string }) {
       className="stack tight"
       onSubmit={submit(async () => {
         const sent = await send(
-          { do: 'add_result', item: item.id, claim: item.claim, name, text: draft },
-          item.holder!.id,
+          { do: 'add_result', item: item.id, claim: step.claim, name, text: draft },
+          step.holder!.id,
           `${what} is saved.`,
         );
         if (!sent.ok) return;
@@ -375,28 +514,34 @@ function ResultForm({ item, name }: { item: Item; name: string }) {
   );
 }
 
-function OtherActions({ item, holder }: { item: Item; holder: string }) {
+function OtherActions({ place, holder }: { place: Place; holder: string }) {
   const settings = useSettings();
   const { busy, error, send } = useSend();
-  const { claim } = item;
-  const earlier = item.stages.slice(0, item.stage);
-  const others = settings.company.teams.filter((team) => team.id !== stageOf(item).team);
+  const { item, stage, step } = place;
+  const { claim } = step;
+  const before = upstream(item.stages, stage.id);
+  const earlier = item.stages.filter((one) => before.has(one.id) && one.parent === undefined);
+  const main = stage.parent === undefined;
+  const others = settings.company.teams.filter((team) => team.id !== stage.team);
   const [kind, setKind] = useState('note');
-  const [stage, setStage] = useState(earlier.at(-1)?.id ?? '');
+  const [target, setTarget] = useState(earlier.at(-1)?.id ?? '');
   const [team, setTeam] = useState(others[0]!.id);
-  const [to, setTo] = useState(teamOf(settings, stageOf(item).team)!.lead);
+  const [to, setTo] = useState(teamOf(settings, stage.team)!.lead);
   const [outcome, setOutcome] = useState('');
+  const [wait, setWait] = useState(false);
   const kinds = [
     { id: 'note', name: 'Write a note' },
     { id: 'ask', name: 'Ask a person' },
-    ...(item.parent === null ? [{ id: 'side_request', name: 'Ask another team for work' }] : []),
-    ...(earlier.length > 0 ? [{ id: 'send_back', name: 'Send back to an earlier stage' }] : []),
+    ...(main ? [{ id: 'subtask', name: 'Give another team a subtask' }] : []),
+    ...(main && earlier.length > 0
+      ? [{ id: 'send_back', name: 'Send back to an earlier stage' }]
+      : []),
     { id: 'release', name: 'Put it back in the queue' },
   ];
   const labels: Record<string, string> = {
     note: 'Note',
     ask: 'Question',
-    side_request: 'What do you need?',
+    subtask: 'What do you need?',
     send_back: 'What must change?',
     release: 'Why?',
   };
@@ -410,15 +555,16 @@ function OtherActions({ item, holder }: { item: Item; holder: string }) {
         `${personName(settings, to)} is asked.`,
       );
     }
-    if (kind === 'side_request') {
+    if (kind === 'subtask') {
       return send(
-        { do: 'side_request', ...base, team, title: text, outcome },
+        { do: 'subtask', ...base, team, title: text, outcome, wait },
         holder,
-        `${teamName(settings, team)} has a side request.`,
+        `${teamName(settings, team)} has a subtask.`,
       );
     }
     if (kind === 'send_back') {
-      return send({ do: 'send_back', ...base, stage, reason: text }, holder, 'It is sent back.');
+      const reason = text;
+      return send({ do: 'send_back', ...base, stage: target, reason }, holder, 'It is sent back.');
     }
     return send({ do: 'release', ...base, reason: text }, holder, `${item.id} is in the queue.`);
   };
@@ -429,17 +575,23 @@ function OtherActions({ item, holder }: { item: Item; holder: string }) {
         <Choice label="Action" value={kind} onText={setKind} options={kinds} />
         <ReasonForm key={kind} label={labels[kind]!} button="Send" busy={busy} onSend={act}>
           {kind === 'send_back' && (
-            <Choice
-              label="To which stage?"
-              value={stage}
-              onText={setStage}
-              options={earlier.map((one) => ({ id: one.id, name: one.name }))}
-            />
+            <>
+              <Choice
+                label="To which stage?"
+                value={target}
+                onText={setTarget}
+                options={earlier.map((one) => ({ id: one.id, name: one.name }))}
+              />
+              <p className="soft small">
+                The stages that follow that stage start again. Work at the same time that does not
+                follow it continues.
+              </p>
+            </>
           )}
           {kind === 'ask' && (
             <Choice label="Person" value={to} onText={setTo} options={settings.company.people} />
           )}
-          {kind === 'side_request' && (
+          {kind === 'subtask' && (
             <>
               <Choice label="Team" value={team} onText={setTeam} options={others} />
               <Field
@@ -448,6 +600,14 @@ function OtherActions({ item, holder }: { item: Item; holder: string }) {
                 value={outcome}
                 onText={setOutcome}
               />
+              <label className="check">
+                <input type="checkbox" checked={wait} onChange={() => setWait(!wait)} />
+                <span>Stop my work until it is done</span>
+              </label>
+              <p className="soft small">
+                Without the check mark you continue with your work. You cannot hand off before the
+                subtask is done.
+              </p>
             </>
           )}
         </ReasonForm>
@@ -543,16 +703,7 @@ function Facts({ item }: { item: Item }) {
     ['Due', item.due ? dateOf(item.due) : 'No date'],
     ['Sent back', item.sendBacks === 1 ? 'Once' : `${item.sendBacks} times`],
   ];
-  if (item.sideRequests.length > 0) {
-    facts.push([
-      'Side requests',
-      item.sideRequests.map((id) => (
-        <Link key={id} to={`/items/${id}`} className="gap">
-          {id}
-        </Link>
-      )),
-    ]);
-  }
+  if (item.subtasks > 0) facts.push(['Subtasks', String(item.subtasks)]);
   return (
     <section className="card">
       <h2 className="hidden">Facts</h2>
@@ -572,10 +723,12 @@ function OwnerActions({ item }: { item: Item }) {
   const settings = useSettings();
   const { busy, error, send } = useSend();
   const { owner } = item;
-  const lead = teamOf(settings, stageOf(item).team)!.lead;
   const [title, setTitle] = useState(item.title);
   const [due, setDue] = useState(item.due ?? '');
-  const later = item.stages.slice(item.stage + 1);
+  // Only a stage that has not started can leave the route.
+  const later = placesOf(item)
+    .filter((one) => one.step.status === 'not_started' && one.stage.parent === undefined)
+    .map((one) => one.stage);
   const [keep, setKeep] = useState(() => new Set(later.map((stage) => stage.id)));
   return (
     <section className="card stack">
@@ -644,23 +797,6 @@ function OwnerActions({ item }: { item: Item }) {
             </fieldset>
           </ReasonForm>
         </details>
-      )}
-      {item.status === 'queued' && (
-        <div>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() =>
-              send(
-                { do: 'expedite', item: item.id, on: !item.expedite },
-                lead,
-                item.expedite ? 'It has its usual place again.' : 'It is the expedite item.',
-              )
-            }
-          >
-            {item.expedite ? 'End expedite' : 'Expedite'} as {personName(settings, lead)}
-          </button>
-        </div>
       )}
       <details>
         <summary>Cancel the item</summary>

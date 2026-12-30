@@ -1,5 +1,6 @@
+import { heldPlace, placesOf } from '../core/queue.ts';
 import type { Item } from '../core/types.ts';
-import type { Api } from './api.ts';
+import type { Api, Work } from './api.ts';
 import { PAUSED, PERSON, stepHistory } from './history.ts';
 import type { AgentSettings } from './settings.ts';
 
@@ -100,9 +101,9 @@ export class Dispatcher {
   /** After a crash the agent still holds its item, but no session works on it. */
   async releaseOld(): Promise<void> {
     const { held } = await this.api.next();
-    for (const item of held) {
+    for (const { item, claim } of held) {
       const reason = 'The program of the agent stopped in the middle of the step';
-      await this.api.command({ do: 'release', item: item.id, claim: item.claim, reason });
+      await this.api.command({ do: 'release', item: item.id, claim, reason });
       this.say(`${item.id}: back in the queue after a restart`);
     }
   }
@@ -114,30 +115,40 @@ export class Dispatcher {
     if (now < this.notBefore || this.starts.length >= this.agent.sessionsPerDay) return false;
     const { next } = await this.api.next();
     if (!next) return false;
-    const history = stepHistory(await this.api.log(next.id));
+    const { id } = next.item;
+    const history = stepHistory(await this.api.log(id), next.stage);
     if (history.forPerson) return false;
     // An agent without work must not hold a place that another agent needs.
     if (!this.slots.take()) return false;
     try {
-      if (!(await this.api.command({ do: 'claim', item: next.id })).ok) return false;
-      const item = await this.api.item(next.id);
+      if (!(await this.api.command({ do: 'claim', item: id, stage: next.stage })).ok) return false;
+      const item = await this.api.item(id);
+      const mine = placesOf(item).find(
+        ({ stage, step }) => stage.id === next.stage && step.holder?.id === this.agent.id,
+      );
+      if (!mine) return false;
+      const work: Work = { item, stage: next.stage, claim: mine.step.claim };
       if (history.failures >= this.agent.failuresToPerson) {
-        await this.askPerson(item, history.failures, history.lastReason);
+        await this.askPerson(work, history.failures, history.lastReason);
         return true;
       }
       this.starts.push(now);
-      await this.session(item);
+      await this.session(work);
       return true;
     } finally {
       this.slots.free();
     }
   }
 
-  private async askPerson(item: Item, failures: number, lastReason: string): Promise<void> {
+  private async askPerson(
+    { item, claim }: Work,
+    failures: number,
+    lastReason: string,
+  ): Promise<void> {
     const asked = await this.api.command({
       do: 'ask',
       item: item.id,
-      claim: item.claim,
+      claim,
       text: `The agent failed ${failures} times on this step. Last time: ${lastReason.slice(0, 500)} How does it continue?`,
       options: [
         { id: PERSON, label: 'A person does it', effect: 'The agent leaves this step alone.' },
@@ -149,8 +160,8 @@ export class Dispatcher {
     this.say(`${item.id}: a person decides how it continues`);
   }
 
-  private async session(item: Item): Promise<void> {
-    const { id, claim } = item;
+  private async session({ item, claim }: Work): Promise<void> {
+    const { id } = item;
     const control = new AbortController();
     this.current = control;
     if (this.closing) this.close();
@@ -184,7 +195,8 @@ export class Dispatcher {
     }
     if (control.signal.aborted) reason = String(control.signal.reason);
     const now = await this.api.item(id);
-    if (now.status !== 'in_work' || now.claim !== claim) return;
+    // The session has ended. If the agent holds the step still, then it did not finish it.
+    if (!heldPlace(now, claim, { kind: 'agent', id: this.agent.id })) return;
     await this.api.command({ do: 'release', item: id, claim, reason: reason.slice(0, 1000) });
     this.notBefore = Date.now() + wait;
   }
