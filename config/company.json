@@ -11,7 +11,24 @@
     { "id": "theo", "name": "Theo", "team": "accounts" },
     { "id": "lena", "name": "Lena", "team": "accounts" }
   ],
-  "agents": [{ "id": "docs-agent", "name": "Docs agent", "team": "docs", "responsible": "ines" }],
+  "agents": [
+    { "id": "product-agent", "name": "Product agent", "team": "product", "responsible": "priya" },
+    {
+      "id": "architecture-agent",
+      "name": "Architecture agent",
+      "team": "architecture",
+      "responsible": "sam"
+    },
+    { "id": "docs-agent", "name": "Docs agent", "team": "docs", "responsible": "ines" },
+    {
+      "id": "marketing-agent",
+      "name": "Marketing agent",
+      "team": "marketing",
+      "responsible": "mara"
+    },
+    { "id": "success-agent", "name": "Success agent", "team": "success", "responsible": "jo" },
+    { "id": "accounts-agent", "name": "Accounts agent", "team": "accounts", "responsible": "theo" }
+  ],
   "teams": [
     { "id": "product", "name": "Product", "lead": "priya", "inWork": 2, "open": 5 },
     { "id": "architecture", "name": "Architecture", "lead": "sam", "inWork": 2, "open": 5 },

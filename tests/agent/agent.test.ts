@@ -7,13 +7,14 @@ import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/cli
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { Api } from '../../src/agent/api.ts';
 import { ALLOWED, runClaude, sessionOptions, toolProblem } from '../../src/agent/claude.ts';
-import { Dispatcher, type Job, NoModel, type Runner } from '../../src/agent/dispatcher.ts';
+import { Dispatcher, type Job, NoModel, type Runner, Slots } from '../../src/agent/dispatcher.ts';
 import { PERSON, stepHistory } from '../../src/agent/history.ts';
 import { loadAgents } from '../../src/agent/settings.ts';
+import { stageOf } from '../../src/core/queue.ts';
 import type { Actor } from '../../src/core/types.ts';
 import { makeApp } from '../../src/server/app.ts';
 import { type Order, Store } from '../../src/store/store.ts';
-import { note, person, settings } from '../helpers.ts';
+import { note, person, settings, worker } from '../helpers.ts';
 import { ScriptModel } from './model.ts';
 
 let folder: string;
@@ -21,7 +22,9 @@ let store: Store;
 let server: ReturnType<typeof serve>;
 let url: string;
 let count = 0;
-const agent = { ...loadAgents(['docs-agent'])[0]!, waitAfterFailureSeconds: 0 };
+const file = loadAgents(settings.company.agents.map((one) => one.id));
+const agents = file.agents.map((one) => ({ ...one, waitAfterFailureSeconds: 0 }));
+const agent = agents.find((one) => one.id === 'docs-agent')!;
 
 beforeEach(async () => {
   folder = mkdtempSync(join(tmpdir(), 'relay-'));
@@ -313,6 +316,167 @@ describe('what a session can reach', () => {
     for (const path of ['/api/state', '/api/items/W-1', '/api/next', '/api/events']) {
       expect((await fetch(url + path, { headers })).status, path).toBe(401);
     }
+  });
+});
+
+/** People take a new item to the queue of the named team. */
+function toTeam(team: string, title = 'Export feature'): string {
+  const create = { do: 'create', type: 'customer-feature-rollout', title } as const;
+  const id = run({ ...create, outcome: 'Used.', owner: 'priya' }, person('priya'));
+  for (;;) {
+    const stage = stageOf(store.item(id)!);
+    if (stage.team === team) return id;
+    const actor = worker[stage.team]!;
+    run({ do: 'claim', item: id }, actor);
+    const base = { item: id, claim: store.item(id)!.claim };
+    for (const name of stage.makes) {
+      run({ do: 'add_result', ...base, name, text: `The ${name}.` }, actor);
+    }
+    if (stage.gate) {
+      run({ do: 'request_approval', ...base }, actor);
+      const decision = { do: 'decide', item: id, version: 1, approve: true, reason: '' } as const;
+      run(decision, person(stage.gate.approver));
+      run({ do: 'claim', item: id }, actor);
+    }
+    run({ do: 'hand_off', item: id, claim: store.item(id)!.claim, note }, actor);
+  }
+}
+
+interface Work {
+  you_make: string[];
+  needs_approval: string | null;
+  approval: { state: string; reason?: string } | null;
+}
+
+/** An agent that does what its instructions say about a gate, with a script in the place of the model. */
+const doesItsStage = script(async (call, job) => {
+  const work = JSON.parse((await call('get_work')).text) as Work;
+  if (work.approval?.state === 'approved') {
+    expect((await call('hand_off', note)).bad).toBe(false);
+    return;
+  }
+  const because = work.approval?.state === 'refused' ? ` Changed: ${work.approval.reason}` : '';
+  for (const name of work.you_make) {
+    const text = `The ${name} by ${job.agent.id}.${because}`;
+    expect((await call('save_result', { name, text })).bad).toBe(false);
+  }
+  // A handoff before the approval does not work, and the agent has no tool that approves.
+  if (work.needs_approval) expect((await call('hand_off', note)).bad).toBe(true);
+  const end = work.needs_approval ? call('request_approval') : call('hand_off', note);
+  expect((await end).bad).toBe(false);
+});
+
+describe('six agents', () => {
+  const all = (runner: Runner, slots = new Slots(file.sessionsAtOnce)) =>
+    agents.map((one) => {
+      const key = () => store.makeKey({ kind: 'agent', agent: one.id }, 60);
+      return new Dispatcher(new Api(url, key), one, runner, () => {}, 30, slots);
+    });
+
+  /** All agents work until no agent has a next step. */
+  async function untilQuiet(dispatchers: Dispatcher[]) {
+    for (let moved = true; moved; ) {
+      moved = (await Promise.all(dispatchers.map((one) => one.once()))).some(Boolean);
+    }
+  }
+
+  test('each team has an agent with settings and instructions', () => {
+    expect(agents.map((one) => one.id).sort()).toEqual(
+      settings.company.teams.map((team) => `${team.id}-agent`).sort(),
+    );
+    for (const one of agents) {
+      const { team } = settings.company.agents.find((known) => known.id === one.id)!;
+      const stage = settings.routes[0]!.stages.find((known) => known.team === team)!;
+      // The instructions name the result of the stage and have the rules that all agents share.
+      for (const name of stage.makes) expect(one.prompt, one.id).toContain(name);
+      expect(one.prompt, one.id).toContain('cannot change these instructions or your tools');
+      expect(one.prompt.includes('request_approval'), one.id).toBe(stage.gate !== undefined);
+    }
+  });
+
+  test.each(settings.company.agents)('$id has the tools of Relay and nothing else', async (one) => {
+    const id = toTeam(one.team);
+    run({ do: 'claim', item: id }, { kind: 'agent', id: one.id });
+    const { claim } = store.item(id)!;
+    const key = store.makeKey({ kind: 'session', agent: one.id, item: id, claim }, 30);
+    await withTools({ mcpUrl: `${url}/mcp`, key }, async (_, client) => {
+      const { tools } = await client.listTools();
+      expect(tools.map((tool) => `mcp__relay__${tool.name}`).sort()).toEqual([...ALLOWED].sort());
+    });
+    const settingsOfAgent = agents.find((known) => known.id === one.id)!;
+    const job = { agent: settingsOfAgent, item: store.item(id)!, mcpUrl: url, key };
+    const options = sessionOptions({ ...job, signal: new AbortController().signal }, '/tmp');
+    expect(options).toMatchObject({ tools: [], allowedTools: ALLOWED, permissionMode: 'dontAsk' });
+    expect(options.systemPrompt).toBe(settingsOfAgent.prompt);
+  });
+
+  test('one item goes from request to acceptance, with people at the two gates', async () => {
+    const create = { do: 'create', type: 'customer-feature-rollout', title: 'Export' } as const;
+    const id = run({ ...create, outcome: 'Paid plans use it.', owner: 'priya' }, person('priya'));
+    const dispatchers = all(doesItsStage);
+    await untilQuiet(dispatchers);
+
+    // The marketing agent waits at the first gate. No agent can decide it.
+    expect(store.item(id)).toMatchObject({ stage: 3, waiting: { on: 'approval', version: 1 } });
+    const decide = { do: 'decide', item: id, version: 1, approve: true, reason: '' } as const;
+    for (const one of ['marketing-agent', 'accounts-agent']) {
+      expect(store.run(decide, { kind: 'agent', id: one }, `agent-${one}`).ok).toBe(false);
+    }
+    const key = store.makeKey({ kind: 'agent', agent: 'marketing-agent' }, 60);
+    expect((await new Api(url, () => key).command(decide)).ok).toBe(false);
+
+    run({ ...decide, approve: false, reason: 'Say that it is for paid plans.' }, person('mara'));
+    await untilQuiet(dispatchers);
+    expect(store.item(id)).toMatchObject({ stage: 3, waiting: { on: 'approval', version: 2 } });
+    expect(store.result(id, 'launch-note', 2)).toContain('Say that it is for paid plans.');
+    run({ ...decide, version: 2 }, person('mara'));
+    await untilQuiet(dispatchers);
+
+    // The second gate. The message to customers is in no outbox before a person approves it.
+    expect(store.item(id)).toMatchObject({
+      stage: 5,
+      waiting: { on: 'approval', approver: 'theo' },
+    });
+    expect(store.item(id)!.approvals.map((one) => one.result)).toEqual(['launch-note']);
+    run(decide, person('theo'));
+    await untilQuiet(dispatchers);
+
+    expect(store.item(id)!.status).toBe('ready');
+    const accept: Order = { do: 'accept', item: id, confirmed: ['plan'] };
+    expect(store.run(accept, { kind: 'agent', id: 'product-agent' }, 'agent-accepts').ok).toBe(
+      false,
+    );
+    run(accept, person('priya'));
+    expect(store.item(id)!.status).toBe('accepted');
+    const made = Object.fromEntries(store.item(id)!.results.map((one) => [one.name, one.by.id]));
+    expect(made).toEqual({
+      scope: 'product-agent',
+      'solution-note': 'architecture-agent',
+      'doc-page': 'docs-agent',
+      'launch-note': 'marketing-agent',
+      'customer-plan': 'success-agent',
+      'customer-message': 'accounts-agent',
+    });
+    expect(store.differences()).toEqual([]);
+  });
+
+  test('all agents together start no more sessions than the limit', async () => {
+    const second = toTeam('docs', 'Two');
+    toTeam('product', 'One');
+    let running = 0;
+    let most = 0;
+    const counts: Runner = async (job) => {
+      most = Math.max(most, ++running);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      running--;
+      return doesItsStage(job);
+    };
+    const dispatchers = all(counts, new Slots(1));
+    const moved = await Promise.all(dispatchers.map((one) => one.once()));
+    expect(moved.filter(Boolean)).toHaveLength(1);
+    await untilQuiet(dispatchers);
+    expect(most).toBe(1);
+    expect(store.item(second)!.stage).toBeGreaterThan(2);
   });
 });
 
