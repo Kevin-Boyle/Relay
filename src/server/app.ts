@@ -1,3 +1,4 @@
+import { serveStatic } from '@hono/node-server/serve-static';
 import { type Context, Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
@@ -12,6 +13,8 @@ export interface AppOptions {
   hosts: string[];
   /** Who sits at the keyboard. The log has this name beside the made-up person. */
   operator: string;
+  /** The folder with the built page. */
+  pages?: string;
 }
 
 type Env = { Variables: { key: Key; secret: string } };
@@ -53,7 +56,7 @@ export function makeApp(store: Store, options: AppOptions): Hono<Env> {
     c.header('referrer-policy', 'no-referrer');
     c.header(
       'content-security-policy',
-      "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+      "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     );
   });
   app.use(bodyLimit({ maxSize: 1_000_000 }));
@@ -165,11 +168,13 @@ export function makeApp(store: Store, options: AppOptions): Hono<Env> {
           wake = resolve;
         });
         const entries = store.after(n);
-        for (const entry of entries) {
-          await stream.writeSSE({ id: String(entry.n), data: JSON.stringify(entry) });
-          n = entry.n;
+        if (entries.length > 0) {
+          // One command can write several entries. They go together, because the page must not show the
+          // state between them.
+          n = entries.at(-1)!.n;
+          await stream.writeSSE({ id: String(n), data: JSON.stringify(entries) });
+          continue;
         }
-        if (entries.length > 0) continue;
         // A line each 15 seconds shows both sides that the connection is alive.
         const quiet = setTimeout(wake, 15_000);
         await changed;
@@ -223,6 +228,12 @@ export function makeApp(store: Store, options: AppOptions): Hono<Env> {
   });
 
   app.all('/api/*', (c) => c.json(refusal('not_found', 'There is no such address.'), 404));
+
+  // The page has an address for each item, and all of them are the same file.
+  if (options.pages) {
+    app.use(serveStatic({ root: options.pages }));
+    app.get('*', serveStatic({ root: options.pages, path: 'index.html' }));
+  }
   return app;
 }
 

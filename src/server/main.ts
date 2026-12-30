@@ -12,7 +12,7 @@ if (wrong.length > 0) {
 }
 
 const hosts = [`127.0.0.1:${port}`, `localhost:${port}`];
-const app = makeApp(store, { hosts, operator });
+const app = makeApp(store, { hosts, operator, pages: 'dist' });
 // Only this computer can connect.
 const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, () => {
   console.log(`Relay is ready. Open this link. It works one time, for ten minutes:\n`);

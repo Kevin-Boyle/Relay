@@ -339,10 +339,10 @@ export class Store {
     );
   }
 
-  after(n: number, limit = 500): Entry[] {
-    return (
-      this.db.prepare('select * from log where n > ? order by n limit ?').all(n, limit) as Row[]
-    ).map(entryOf);
+  after(n: number): Entry[] {
+    return (this.db.prepare('select * from log where n > ? order by n').all(n) as Row[]).map(
+      entryOf,
+    );
   }
 
   /** The items whose stored state is not what their log adds up to. It must always be empty. */

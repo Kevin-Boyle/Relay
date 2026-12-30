@@ -499,6 +499,7 @@ function newItem(d: Draft, given: NewItem): Item {
     stepsAsked: 0,
     note: null,
     createdAt: d.ctx.now,
+    readyAt: null,
     endedAt: null,
   };
 }

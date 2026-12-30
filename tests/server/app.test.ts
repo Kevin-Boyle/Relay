@@ -204,8 +204,8 @@ async function read(after: number | null, enough: number): Promise<Entry[]> {
     const parts = (rest + value).split('\n\n');
     rest = parts.pop()!;
     for (const part of parts) {
-      const data = /^data: (\{.*)$/m.exec(part)?.[1];
-      if (data) entries.push(JSON.parse(data));
+      const data = /^data: (\[.*)$/m.exec(part)?.[1];
+      if (data) entries.push(...JSON.parse(data));
     }
   }
   stop.abort();

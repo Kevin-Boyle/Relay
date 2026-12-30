@@ -48,6 +48,8 @@ export interface Company {
 export interface Gate {
   result: string;
   approver: PersonId;
+  /** True when the approved text is for people outside the company. It goes to the outbox. */
+  outbox?: boolean | undefined;
 }
 
 export interface Stage {
@@ -169,6 +171,8 @@ export interface Item {
   stepsAsked: number;
   note: HandoffNote | null;
   createdAt: number;
+  /** When all stages were done. */
+  readyAt: number | null;
   endedAt: number | null;
 }
 

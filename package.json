@@ -13,18 +13,32 @@
     "test": "vitest run",
     "check": "npm run typecheck && npm run lint && npm run test",
     "service": "tsx src/server/main.ts",
-    "login": "tsx scripts/login.ts"
+    "login": "tsx scripts/login.ts",
+    "build": "vite build",
+    "dev": "vite",
+    "start": "npm run build && npm run service",
+    "e2e": "npm run build && playwright test",
+    "demo": "tsx scripts/demo.ts"
   },
   "dependencies": {
+    "@fontsource/ibm-plex-mono": "^6.0.1",
+    "@fontsource/ibm-plex-sans": "^6.0.1",
     "@hono/node-server": "^2.2.0",
     "better-sqlite3": "^13.2.0",
     "hono": "^5.0.7",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@biomejs/biome": "^2.6.12",
+    "@playwright/test": "^1.66.1",
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
     "fast-check": "^5.0.1",
     "tsx": "^4.23.18",
     "typescript": "^7.1.2",
