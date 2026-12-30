@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # The browser tests start the service directly. This checks the command that a person types.
 # With -m the program gets its own group, so the script can stop all of it.
 set -eum
