@@ -51,3 +51,12 @@ Places where the code does more than the plan says, or something different, with
 - **The limit of sessions in a day starts again with the program.** It protects against a program that runs
   alone, and not against a person who starts it again.
 - **A session checks its own tools at the start.** It ends when there is one more or one less than the list.
+- **Each team has one agent, and all agents have the same tools.** They differ in their instructions only.
+  The rules that all agents share are in one file.
+- **get_work tells the state of the approval.** The agent of a stage with a gate then knows if it writes,
+  corrects or hands off, and does not have to work it out from the log.
+- **All agents together have a limit of sessions at one time.** An agent takes a place only when it has
+  work, so an agent without work cannot keep another one waiting.
+- **The product agent writes the scope from the title and the outcome.** A new item has nothing else. The
+  agent asks when they do not say who gets the feature.
+- **Not built yet from step 5 of the plan:** the notice in Slack and the command line tool.

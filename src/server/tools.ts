@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { latest } from '../core/decide.ts';
+import { isApproved, latest } from '../core/decide.ts';
 import { ended, stageOf, teamOf } from '../core/queue.ts';
 import type { Actor, Item } from '../core/types.ts';
 import type { Key, Order, Store } from '../store/store.ts';
@@ -118,6 +118,24 @@ export function makeTools(store: Store, key: Session): McpServer {
   return server;
 }
 
+/** The state of the gate of this stage, so that the agent does not have to work it out from the log. */
+function approvalOf(store: Store, item: Item) {
+  const { gate } = stageOf(item);
+  if (!gate) return null;
+  const newest = latest(item, gate.result);
+  if (!newest) return { state: 'nothing saved yet' };
+  if (isApproved(item, gate.result)) {
+    return { state: 'approved', version: newest.version, do: 'Hand off. Do not change the text.' };
+  }
+  const last = store
+    .log(item.id)
+    .findLast((entry) => entry.kind === 'refused' || entry.kind === 'approval_asked');
+  const refused =
+    last?.kind === 'refused' && last.text.startsWith(`${gate.result}, version ${newest.version}.`);
+  if (refused) return { state: 'refused', version: newest.version, reason: last.data.reason };
+  return { state: 'not asked yet', version: newest.version };
+}
+
 /** All that the agent needs to start. It is JSON, so the words of people are clearly data. */
 function describe(store: Store, item: Item): string {
   const stage = stageOf(item);
@@ -157,6 +175,7 @@ function describe(store: Store, item: Item): string {
       you_make: stage.makes,
       you_need: stage.needs,
       needs_approval: stage.gate?.result ?? null,
+      approval: approvalOf(store, item),
       next_stage: item.stages[item.stage + 1]?.name ?? null,
       earlier_stages: item.stages.slice(0, item.stage).map(({ id, name }) => ({ id, name })),
       handoff_note: item.note,

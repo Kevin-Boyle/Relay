@@ -23,9 +23,13 @@ test('the settings have no problems', () => {
 });
 
 test('the settings check finds a gate that nobody can pass', () => {
+  // Without Ravi and the agent of the team, only the approver is left to write the launch note.
   const people = settings.company.people.filter((one) => one.id !== 'ravi');
-  const wrong: Settings = { ...settings, company: { ...settings.company, people } };
+  const agents = settings.company.agents.filter((one) => one.team !== 'marketing');
+  const wrong: Settings = { ...settings, company: { ...settings.company, people, agents } };
   expect(problemsOf(wrong)).toHaveLength(1);
+  // An agent can do the work of the stage, because a person still approves it.
+  expect(problemsOf({ ...settings, company: { ...settings.company, people } })).toEqual([]);
 });
 
 test('an item goes through six teams and ends when the accepter confirms the checks', () => {

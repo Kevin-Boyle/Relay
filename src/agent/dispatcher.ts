@@ -25,6 +25,23 @@ export class NoModel extends Error {
   }
 }
 
+/** Counts the sessions of all agents of one program, so that their number has a limit. */
+export class Slots {
+  private used = 0;
+  private readonly most: number;
+  constructor(most: number) {
+    this.most = most;
+  }
+  take(): boolean {
+    if (this.used >= this.most) return false;
+    this.used++;
+    return true;
+  }
+  free(): void {
+    this.used--;
+  }
+}
+
 const NO_MODEL_WAIT = 5 * 60_000;
 const DAY = 24 * 3_600_000;
 
@@ -38,6 +55,7 @@ export class Dispatcher {
   private readonly run: Runner;
   private readonly say: (text: string) => void;
   private readonly every: number;
+  private readonly slots: Slots;
   private starts: number[] = [];
   private notBefore = 0;
   private current: AbortController | null = null;
@@ -49,12 +67,14 @@ export class Dispatcher {
     run: Runner,
     say: (text: string) => void = console.log,
     every = 5000,
+    slots = new Slots(1),
   ) {
     this.api = api;
     this.agent = agent;
     this.run = run;
     this.say = say;
     this.every = every;
+    this.slots = slots;
   }
 
   /** Works until `close`. An error of the service does not end the program. */
@@ -96,15 +116,21 @@ export class Dispatcher {
     if (!next) return false;
     const history = stepHistory(await this.api.log(next.id));
     if (history.forPerson) return false;
-    if (!(await this.api.command({ do: 'claim', item: next.id })).ok) return false;
-    const item = await this.api.item(next.id);
-    if (history.failures >= this.agent.failuresToPerson) {
-      await this.askPerson(item, history.failures, history.lastReason);
+    // An agent without work must not hold a place that another agent needs.
+    if (!this.slots.take()) return false;
+    try {
+      if (!(await this.api.command({ do: 'claim', item: next.id })).ok) return false;
+      const item = await this.api.item(next.id);
+      if (history.failures >= this.agent.failuresToPerson) {
+        await this.askPerson(item, history.failures, history.lastReason);
+        return true;
+      }
+      this.starts.push(now);
+      await this.session(item);
       return true;
+    } finally {
+      this.slots.free();
     }
-    this.starts.push(now);
-    await this.session(item);
-    return true;
   }
 
   private async askPerson(item: Item, failures: number, lastReason: string): Promise<void> {

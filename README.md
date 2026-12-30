@@ -20,21 +20,27 @@ The service listens on this computer only. It prints a link that works one time,
 run `npm run login`. The data is in `data/`. Another folder, port or name for the log:
 `RELAY_DATA`, `RELAY_PORT`, `RELAY_OPERATOR`.
 
-## Start the docs agent
+## Start the agents
 
 Do this in a second window while the service runs:
 
 ```sh
-npm run agents
+npm run agents                 # all six agents
+npm run agents -- docs-agent   # only the agents that you name
 ```
 
-The agent takes items from the queue of the docs team, one at a time. It uses the Claude account that is
-signed in to Claude Code on this computer, or `ANTHROPIC_API_KEY`. Each session costs money or uses your
-plan. `config/agents.json` sets the model, the most turns, the most cost of a session and the most sessions
-in a day. `config/agents/docs-agent.md` has its instructions.
+Each team has one agent. An agent takes items from the queue of its team, one at a time, and writes the
+result of its stage. The agents use the Claude account that is signed in to Claude Code on this computer,
+or `ANTHROPIC_API_KEY`. Each session costs money or uses your plan.
 
-The agent has the ten tools of Relay. It has no shell, no files and no web. It cannot answer a question,
-approve a gate or accept a result. **Stop work** on the page ends its session.
+`config/agents.json` sets the model, the most turns, the most cost of a session and the most sessions in a
+day for each agent, and the most sessions of all agents at one time. `config/agents/` has the instructions:
+one file for each agent, and `shared.md` with the rules that all agents have.
+
+An agent has the ten tools of Relay. It has no shell, no files and no web. It cannot answer a question,
+approve a gate or accept a result. People do that on the page: Mara approves the launch note, Theo approves
+the message to customers, and the owner accepts the finished item. **Stop work** on the page ends the
+sessions.
 
 ## Where things are
 

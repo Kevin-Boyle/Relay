@@ -3,7 +3,7 @@ import { loadSettings } from '../server/settings.ts';
 import { Store } from '../store/store.ts';
 import { Api } from './api.ts';
 import { runClaude } from './claude.ts';
-import { Dispatcher } from './dispatcher.ts';
+import { Dispatcher, Slots } from './dispatcher.ts';
 import { loadAgents } from './settings.ts';
 
 const { folder, port } = options();
@@ -19,10 +19,21 @@ function newKey(agent: string): string {
   }
 }
 
-const agents = loadAgents(settings.company.agents.map((one) => one.id));
+const file = loadAgents(settings.company.agents.map((one) => one.id));
+// With names after the command, only those agents start. This keeps a first try small.
+const wanted = process.argv.slice(2);
+const unknown = wanted.filter((id) => !file.agents.some((one) => one.id === id));
+if (unknown.length > 0) {
+  const known = file.agents.map((one) => one.id).join(', ');
+  console.error(`There is no agent "${unknown.join('", "')}". The agents are: ${known}.`);
+  process.exit(1);
+}
+const agents = file.agents.filter((one) => wanted.length === 0 || wanted.includes(one.id));
+const slots = new Slots(file.sessionsAtOnce);
 const all = agents.map((agent) => {
   const api = new Api(`http://127.0.0.1:${port}`, () => newKey(agent.id));
-  return new Dispatcher(api, agent, runClaude, (text) => console.log(`${agent.id}: ${text}`));
+  const say = (text: string) => console.log(`${agent.id}: ${text}`);
+  return new Dispatcher(api, agent, runClaude, say, 5000, slots);
 });
 
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
