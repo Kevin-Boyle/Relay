@@ -1,0 +1,32 @@
+{
+  "name": "Fernhollow",
+  "admin": "priya",
+  "people": [
+    { "id": "priya", "name": "Priya", "team": "product" },
+    { "id": "sam", "name": "Sam", "team": "architecture" },
+    { "id": "ines", "name": "Ines", "team": "docs" },
+    { "id": "mara", "name": "Mara", "team": "marketing" },
+    { "id": "jo", "name": "Jo", "team": "success" },
+    { "id": "ravi", "name": "Ravi", "team": "marketing" },
+    { "id": "theo", "name": "Theo", "team": "accounts" },
+    { "id": "lena", "name": "Lena", "team": "accounts" }
+  ],
+  "agents": [{ "id": "docs-agent", "name": "Docs agent", "team": "docs", "responsible": "ines" }],
+  "teams": [
+    { "id": "product", "name": "Product", "lead": "priya", "inWork": 2, "open": 5 },
+    { "id": "architecture", "name": "Architecture", "lead": "sam", "inWork": 2, "open": 5 },
+    { "id": "docs", "name": "Docs", "lead": "ines", "inWork": 2, "open": 5 },
+    { "id": "marketing", "name": "Marketing", "lead": "mara", "inWork": 1, "open": 4 },
+    { "id": "success", "name": "Customer success", "lead": "jo", "inWork": 2, "open": 5 },
+    { "id": "accounts", "name": "Account management", "lead": "theo", "inWork": 2, "open": 5 }
+  ],
+  "limits": {
+    "agentSilentMinutes": 10,
+    "agentStepMinutes": 30,
+    "questionToOwnerMinutes": 480,
+    "sendBacksToOwner": 3,
+    "stepsToOwner": 15,
+    "openSideRequests": 3,
+    "holdWhenNextQueueHas": 6
+  }
+}
