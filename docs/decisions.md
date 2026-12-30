@@ -18,3 +18,13 @@ Places where the code does more than the plan says, or something different, with
 - **A long history also asks the owner.** After 15 steps the item waits until the owner says how it
   continues.
 - **A report of an agent is not in the log.** Agents report each minute, and the log must stay readable.
+
+## Service
+
+- **A key is a person's browser or an agent, never both.** The browser key is a cookie and the agent key
+  is a header. A browser request must also come from a page of the service.
+- **The browser says which made-up person acts.** One real person plays all the staff. The log has both
+  names.
+- **A result is a file, and the log has its hash.** The service does not open a file that was changed by
+  hand.
+- **At the start the service makes each state again from the log.** It does not start when they differ.

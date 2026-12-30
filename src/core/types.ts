@@ -200,7 +200,8 @@ export type EventKind =
   | 'cancelled'
   | 'declined'
   | 'stopped'
-  | 'started';
+  | 'started'
+  | 'blanked';
 
 /** An entry of the log. `item` is null for a stop or a start, because those concern a team or all. */
 export interface LogEvent {
