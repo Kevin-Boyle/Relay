@@ -85,4 +85,3 @@ decisions change the first design.
   the target continues. Subtasks of the stages that start again go away.
 - **A session reads the results of its own item only.** Subtasks are in the same item, so the tool takes no
   item.
-
