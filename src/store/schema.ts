@@ -49,6 +49,7 @@ create table if not exists keys (
   kind text not null,
   agent text,
   item text,
+  claim integer,
   ends integer not null
 );
 `;

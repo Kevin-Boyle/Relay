@@ -38,3 +38,16 @@ Places where the code does more than the plan says, or something different, with
   All entries of one command come together.
 - **A person starts the item again after an answer or an approval.** The item was back in the queue, and the
   place in the team was free for other work.
+
+## Agents
+
+- **A program starts the agent, not the agent itself.** The program claims, reports and gives the item back.
+  The agent gets a key for one claim, and the key gives nothing after that claim.
+- **The tools do not take an item or a claim number.** Both come from the key.
+- **A question ends the session.** The next session starts from the item and its log. Nothing waits in memory.
+- **After three failed sessions in one step the lead of the team decides.** If a person takes the step, the
+  agent leaves it alone. The other items of that queue wait until the person starts it.
+- **No sign-in or no money stops the program.** The item goes back and this does not count as a failure.
+- **The limit of sessions in a day starts again with the program.** It protects against a program that runs
+  alone, and not against a person who starts it again.
+- **A session checks its own tools at the start.** It ends when there is one more or one less than the list.

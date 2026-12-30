@@ -22,7 +22,11 @@ export type Order =
   | { do: 'add_result'; item: ItemId; claim: number; name: string; text: string };
 
 export type Key =
-  { kind: 'login' | 'browser' } | { kind: 'agent'; agent: string; item: ItemId | null };
+  | { kind: 'login' | 'browser' }
+  /** For the program that starts an agent. */
+  | { kind: 'agent'; agent: string }
+  /** For one session of an agent, with one item and one claim. */
+  | { kind: 'session'; agent: string; item: ItemId; claim: number };
 
 export const REMOVED = '[removed]';
 /** The fields of an entry that hold words of a person or an agent. */
@@ -90,7 +94,12 @@ export class Store {
     this.db.pragma('synchronous = full');
     // Writes zeros over removed words. Without it they stay in the free parts of the file.
     this.db.pragma('secure_delete = on');
-    this.write(() => this.db.exec(SCHEMA));
+    this.write(() => {
+      this.db.exec(SCHEMA);
+      // An older version had no claim in a key. Keys are for a short time, so new ones replace them.
+      const columns = this.db.pragma('table_info(keys)') as { name: string }[];
+      if (!columns.some((one) => one.name === 'claim')) this.db.exec(`drop table keys; ${SCHEMA}`);
+    });
   }
 
   close(): void {
@@ -393,26 +402,28 @@ export class Store {
   /** Makes a key. The database has only its hash, so a copy of the database opens nothing. */
   makeKey(key: Key, minutes: number): string {
     const secret = `relay_${randomBytes(32).toString('base64url')}`;
-    const agent = key.kind === 'agent' ? key.agent : null;
-    const item = key.kind === 'agent' ? key.item : null;
+    const agent = 'agent' in key ? key.agent : null;
+    const item = key.kind === 'session' ? key.item : null;
+    const claim = key.kind === 'session' ? key.claim : null;
     this.write(() => {
       this.db.prepare('delete from keys where ends <= ?').run(this.clock());
       this.db
-        .prepare('insert into keys values (?, ?, ?, ?, ?)')
-        .run(sha(secret), key.kind, agent, item, this.clock() + minutes * 60_000);
+        .prepare('insert into keys values (?, ?, ?, ?, ?, ?)')
+        .run(sha(secret), key.kind, agent, item, claim, this.clock() + minutes * 60_000);
     });
     return secret;
   }
 
   readKey(secret: string): Key | undefined {
     const row = this.db
-      .prepare('select kind, agent, item from keys where hash = ? and ends > ?')
+      .prepare('select kind, agent, item, claim from keys where hash = ? and ends > ?')
       .get(sha(secret), this.clock()) as
-      | { kind: string; agent: string | null; item: string | null }
+      | { kind: Key['kind']; agent: string; item: string; claim: number }
       | undefined;
     if (!row) return undefined;
-    if (row.kind === 'agent') return { kind: 'agent', agent: row.agent!, item: row.item };
-    return { kind: row.kind as 'login' | 'browser' };
+    const { kind, agent, item, claim } = row;
+    if (kind === 'session') return { kind, agent, item, claim };
+    return kind === 'agent' ? { kind, agent } : { kind };
   }
 
   /** Ends a key. True when it was there, so that a login code works one time only. */

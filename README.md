@@ -20,6 +20,22 @@ The service listens on this computer only. It prints a link that works one time,
 run `npm run login`. The data is in `data/`. Another folder, port or name for the log:
 `RELAY_DATA`, `RELAY_PORT`, `RELAY_OPERATOR`.
 
+## Start the docs agent
+
+Do this in a second window while the service runs:
+
+```sh
+npm run agents
+```
+
+The agent takes items from the queue of the docs team, one at a time. It uses the Claude account that is
+signed in to Claude Code on this computer, or `ANTHROPIC_API_KEY`. Each session costs money or uses your
+plan. `config/agents.json` sets the model, the most turns, the most cost of a session and the most sessions
+in a day. `config/agents/docs-agent.md` has its instructions.
+
+The agent has the ten tools of Relay. It has no shell, no files and no web. It cannot answer a question,
+approve a gate or accept a result. **Stop work** on the page ends its session.
+
 ## Where things are
 
 - `config/` The made-up company, its limits and the routes.
@@ -27,6 +43,7 @@ run `npm run login`. The data is in `data/`. Another folder, port or name for th
   `apply.ts` makes the state from the log. `queue.ts` has the order and the limits.
 - `src/store/` The database, the results and the keys. The database refuses a change of the log.
 - `src/server/` The web service.
+- `src/agent/` The program that starts agents.
 - `src/web/` The page. It uses the rules of `src/core/` to show the state.
 - `docs/decisions.md` Where the code differs from the plan, and why.
 
