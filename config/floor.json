@@ -1,0 +1,33 @@
+{
+  "columnGap": 12,
+  "laneGap": 14,
+  "station": { "width": 8, "depth": 7, "height": 0.3 },
+  "deskGap": 2.8,
+  "slotGap": 1.25,
+  "token": { "size": 0.9, "subtaskSize": 0.6 },
+  "moveSeconds": 1.6,
+  "colours": {
+    "ground": "#eef1f4",
+    "station": "#ffffff",
+    "stationStopped": "#f3d9d6",
+    "edge": "#c3ccd4",
+    "path": "#b6c0ca",
+    "desk": "#d7dde3",
+    "ink": "#16202a",
+    "soft": "#5b6875",
+    "person": "#16202a",
+    "agent": "#5b6875",
+    "attention": "#b45309",
+    "accept": "#dfe8df",
+    "items": [
+      "#1d4ed8",
+      "#0f766e",
+      "#9333ea",
+      "#be123c",
+      "#b45309",
+      "#4d7c0f",
+      "#0e7490",
+      "#a21caf"
+    ]
+  }
+}

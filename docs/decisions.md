@@ -85,3 +85,14 @@ decisions change the first design.
   the target continues. Subtasks of the stages that start again go away.
 - **A session reads the results of its own item only.** Subtasks are in the same item, so the tool takes no
   item.
+
+## The floor
+
+- **The floor is a page of Relay and not its own repository.** The plan had a second repository. In Relay the
+  floor reads the same live state as the board, with the same rules, and needs no second sign-in.
+- **A team stands where its stage is in the route.** Stages at the same time stand side by side. The paths
+  between the teams show where the work splits and where it comes together.
+- **An item has one box for each open step.** Two boxes of one item have the same colour and a line between
+  them. A subtask is a smaller box with a line to the stage that asked for it.
+- **The floor shows no made-up activity.** A figure stands only where a person or an agent holds a step.
+- **A list beside the picture has the same work as text.** The picture is hidden from a screen reader.

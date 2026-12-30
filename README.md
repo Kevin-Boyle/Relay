@@ -10,7 +10,7 @@ stage can wait for both of them. A team can also give another team a subtask on 
 Relay is a demonstration. The company, the people and the work are made up.
 
 The build has seven steps. The pull requests follow them in order: rules, service, screens, one agent, six
-agents, a proof run, and a 3D view in its own repository.
+agents, work at the same time with subtasks, and a 3D view of the floor.
 
 ## Start the service
 
@@ -55,6 +55,9 @@ sessions.
 - `src/server/` The web service.
 - `src/agent/` The program that starts agents.
 - `src/web/` The page. It uses the rules of `src/core/` to show the state.
+- `src/web/floor/` The floor in three dimensions. `layout.ts` gives each team, path and box its place as
+  plain numbers. `scene.ts` draws them with three.js and decides nothing. `config/floor.json` has the
+  measures and the colours.
 - `docs/decisions.md` Where the code differs from the plan, and why.
 
 ## Check the code
