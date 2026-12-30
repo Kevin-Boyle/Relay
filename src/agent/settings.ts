@@ -21,11 +21,14 @@ export interface AgentSettings extends z.output<typeof shape> {
 const fileShape = z.strictObject({
   /** The most sessions of all agents together at one time. */
   sessionsAtOnce: z.number().int().positive(),
+  /** The time that a session has to end by itself after its claim ended. */
+  secondsToEndAfterClaim: z.number().positive(),
   agents: z.record(z.string(), shape),
 });
 
 export interface AgentFile {
   sessionsAtOnce: number;
+  secondsToEndAfterClaim: number;
   agents: AgentSettings[];
 }
 
@@ -43,5 +46,6 @@ export function loadAgents(known: string[], folder = 'config'): AgentFile {
     if (!settings) throw new Error(`config/agents.json has no agent "${id}"`);
     return { id, prompt: `${text(id)}\n\n${shared}\n`, ...settings };
   });
-  return { sessionsAtOnce: file.sessionsAtOnce, agents };
+  const { sessionsAtOnce, secondsToEndAfterClaim } = file;
+  return { sessionsAtOnce, secondsToEndAfterClaim, agents };
 }

@@ -135,6 +135,36 @@ describe('the docs agent', () => {
     expect(store.differences()).toEqual([]);
   });
 
+  test('lets a session end by itself after its handoff', async () => {
+    const id = toDocs();
+    const said: string[] = [];
+    // The model writes its last words after the handoff. A report comes in that time.
+    const slow: Runner = async (job) => {
+      await writesPage(job);
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      if (job.signal.aborted) throw new Error('aborted');
+      return 'The cost is known.';
+    };
+    const api = new Api(url, newKey);
+    await new Dispatcher(api, agent, slow, (text) => said.push(text), 30).once();
+    expect(stepAt(id).status).toBe('done');
+    expect(said.join('\n')).toContain('session ends. The cost is known.');
+  });
+
+  test('ends a session that continues for too long after its claim ended', async () => {
+    toDocs();
+    const said: string[] = [];
+    const never: Runner = async (job) => {
+      await writesPage(job);
+      await new Promise((resolve) => job.signal.addEventListener('abort', resolve));
+      throw new Error('aborted');
+    };
+    const api = new Api(url, newKey);
+    const slots = new Slots(1);
+    await new Dispatcher(api, agent, never, (text) => said.push(text), 30, slots, 100).once();
+    expect(said.join('\n')).toContain('The session failed: aborted');
+  });
+
   test('asks a question, and the next session has the answer', async () => {
     const id = toDocs();
     const one = dispatcher(

@@ -1,5 +1,6 @@
 {
   "sessionsAtOnce": 3,
+  "secondsToEndAfterClaim": 60,
   "agents": {
     "product-agent": {
       "model": "claude-opus-5-6",
